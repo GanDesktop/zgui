@@ -40,6 +40,7 @@ impl Window {
         self.viewport = self.viewport.in_scheme(scheme);
         self.handle
             .set_dark(matches!(scheme, zgui_style::ColorScheme::Dark));
+        self.handle.record_color_scheme(scheme);
         true
     }
 
