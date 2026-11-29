@@ -2185,15 +2185,15 @@ impl<D: FrameDirty> Pass<'_, '_, D> {
         self.dirty.is_semantic(node) || self.dirty.carries_children(node)
     }
 
-    /// The accessibility bit a moved fragment owes, which is none unless its node means something.
+    /// The accessibility bit a changed or newly built fragment owes.
     ///
-    /// An accessibility node's bounds are geometry, so a control that moved is a control whose
-    /// node changed — and a screen reader whose highlight is a frame behind is one whose user is
-    /// pointed at the wrong thing. The declaration test is what keeps this proportional: a
-    /// scrolled list moves every box in it and only the ones that declared what they are owe an
-    /// accessibility node.
+    /// An accessibility node's bounds are geometry, so a control whose box was built or changed
+    /// owes a projection — and so does a plain container with element children, because its
+    /// accessibility node carries the transform those children are measured from (for example when
+    /// a keyed reorder splices a child and rebuilds the wrapper's box subtree). Leaf boxes that
+    /// declare no semantics owe nothing.
     fn a11y(&self, node: Option<zgui_dom::NodeKey>) -> Dirty {
-        if self.dirty.is_semantic(node) {
+        if self.states_geometry(node) {
             Dirty::A11Y
         } else {
             Dirty::empty()
