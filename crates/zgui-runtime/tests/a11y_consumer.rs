@@ -94,6 +94,78 @@ fn a_reordered_list_replays_into_the_real_consumer() {
 }
 
 #[test]
+fn a_reordered_list_whose_wrappers_rebuild_updates_composed_bounds() {
+    let rows = RwSignal::new_local(vec![1u32, 2, 3]);
+    let epoch = RwSignal::new_local(false);
+    let refs = [NodeRef::new(), NodeRef::new(), NodeRef::new()];
+    let mut harness = support::app_with_text(CSS, move |cx: &mut zgui_view::BuildCx<'_>| {
+        Box::new(
+            zgui_elements::column()
+                .class("root")
+                .child(
+                    ForProps::builder()
+                        .each(move || rows.get())
+                        .key(|row: &u32| *row)
+                        .children(move |row: u32| {
+                            let target = refs[(row - 1) as usize];
+                            zgui_elements::column().child(
+                                zgui_elements::column().child(
+                                    zgui_elements::control()
+                                        .node_ref(target)
+                                        .a11y(A11yBinding::new(Role::Button).label(row.to_string()))
+                                        .child(
+                                            ShowProps::builder()
+                                                .when(move || epoch.get())
+                                                .children(|| AnyView::new(zgui_elements::column()))
+                                                .fallback(|| AnyView::new(zgui_elements::column()))
+                                                .build()
+                                                .render(),
+                                        ),
+                                ),
+                            )
+                        })
+                        .build()
+                        .render(),
+                )
+                .into_view()
+                .build(cx),
+        )
+    });
+    harness.settle(8);
+
+    // Reorder [1, 2, 3] -> [3, 1, 2] while simultaneously splicing a child inside every retained
+    // row so boxtree patching rebuilds the non-semantic wrapper subtrees rather than rigidly
+    // shifting their existing fragments.
+    rows.set(vec![3, 1, 2]);
+    epoch.set(true);
+    harness.settle(8);
+    replay_a11y(&harness);
+
+    let tree = support::a11y_tree(&harness);
+    let top_y = |index: usize| {
+        let id = zgui_a11y::NodeId(
+            refs[index]
+                .get_untracked()
+                .expect("row button mounted")
+                .as_u64(),
+        );
+        tree.state()
+            .node_by_tree_local_id(id, zgui_a11y::TreeId::ROOT)
+            .expect("consumer holds row button")
+            .bounding_box()
+            .expect("row button has composed bounds")
+            .y0
+    };
+    let y3 = top_y(2);
+    let y1 = top_y(0);
+    let y2 = top_y(1);
+    assert!(
+        y3 < y1 && y1 < y2,
+        "expected reordered top-to-bottom bounds y3 < y1 < y2, got y3={y3}, y1={y1}, y2={y2}"
+    );
+}
+
+#[test]
 fn a_field_stops_naming_a_label_that_unmounts_underneath_it() {
     // The failure a check over one update at a time cannot see. The field is not touched by the
     // change at all: the hint below it goes away, and the field is left holding an identifier the
