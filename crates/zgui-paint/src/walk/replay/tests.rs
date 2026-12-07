@@ -1038,3 +1038,169 @@ fn a_resized_paints_nothing_empty_box_replays_while_painting_boxes_encode_again(
         Reuse::Encode
     );
 }
+
+#[test]
+fn a_line_moved_by_a_fractional_pixel_is_encoded_again_while_whole_pixel_moves_replay() {
+    let mut cache = PaintCache::new();
+    let mut scene = scene();
+    let mut line = fragment(49.5, 20.0);
+    line.kind = FragmentKind::Line {
+        paragraph: ParagraphId(0),
+        line: 0,
+    };
+    cache.encoded(
+        &mut scene,
+        &line,
+        painted(0),
+        Encoding {
+            chunk: zgui_scene::ChunkPrims::default(),
+            resources: &[],
+            complete: true,
+            layer: Default::default(),
+        },
+        &NoResources,
+    );
+
+    scene.begin_frame(Size::new(256, 256));
+    // A centered line inside a box that grew by one pixel shifts by half a pixel.
+    let mut half_x = fragment(50.0, 20.0);
+    half_x.kind = line.kind;
+    assert_eq!(
+        cache.reuse(&scene, &half_x, painted(0), None),
+        Reuse::Encode,
+        "a half-pixel horizontal move changes glyph subpixel phase and lands on texel boundaries"
+    );
+
+    let mut frac_y = fragment(49.5, 20.25);
+    frac_y.kind = line.kind;
+    assert_eq!(
+        cache.reuse(&scene, &frac_y, painted(0), None),
+        Reuse::Encode,
+        "a fractional vertical move shifts nearest-sampled glyph quads off the pixel grid"
+    );
+
+    // A whole-pixel move preserves both subpixel phase and integer glyph alignment.
+    let mut whole = fragment(61.5, 44.0);
+    whole.kind = line.kind;
+    assert_eq!(
+        cache.reuse(&scene, &whole, painted(0), None),
+        Reuse::Replay(Size::new(DevicePx(12.0), DevicePx(24.0))),
+    );
+
+    // Floating-point subtraction noise on a large whole-pixel move still replays snapped.
+    let mut noisy = fragment(10.333_333, 20.0);
+    noisy.key = key(2);
+    noisy.kind = line.kind;
+    cache.encoded(
+        &mut scene,
+        &noisy,
+        painted(0),
+        Encoding {
+            chunk: zgui_scene::ChunkPrims::default(),
+            resources: &[],
+            complete: true,
+            layer: Default::default(),
+        },
+        &NoResources,
+    );
+    scene.begin_frame(Size::new(2048, 256));
+    let mut shifted = fragment(1_010.333_3, 20.0);
+    shifted.key = key(2);
+    shifted.kind = line.kind;
+    assert_eq!(
+        cache.reuse(&scene, &shifted, painted(0), None),
+        Reuse::Replay(Size::new(DevicePx(1000.0), DevicePx(0.0))),
+        "a whole-pixel shift carrying ULP subtraction noise snaps back to an exact integer offset"
+    );
+}
+
+#[test]
+fn a_chunk_holding_nearest_sampled_coverage_sprites_refuses_fractional_replay() {
+    use zgui_atlas::{AtlasTile, TextureId, TextureKind, TileId};
+    use zgui_color::Color;
+    use zgui_scene::{MonoSprite, SubpixelSprite};
+
+    let tile = |kind: TextureKind| -> zgui_scene::Resource {
+        AtlasTile {
+            texture: TextureId { kind, index: 0 },
+            tile: TileId(0),
+            bounds: Rect::new(Point::new(0, 0), Size::new(8, 12)),
+        }
+        .into()
+    };
+
+    let mut cache = PaintCache::new();
+    let mut scene = scene();
+    let mut custom = fragment(12.0, 16.0);
+    custom.kind = FragmentKind::Custom;
+    scene.begin_chunk_capture(cache.take_capture_scratch());
+    let sprite = MonoSprite::new(
+        custom.border_box,
+        tile(TextureKind::Mono),
+        Color::srgb_u8(255, 255, 255, 255),
+    );
+    scene.push_mono_sprite(sprite);
+    let chunk = scene.take_chunk_capture();
+    assert_eq!(chunk.mono_sprites.len(), 1);
+    cache.encoded(
+        &mut scene,
+        &custom,
+        painted(0),
+        Encoding {
+            chunk,
+            resources: &[],
+            complete: true,
+            layer: Default::default(),
+        },
+        &NoResources,
+    );
+
+    scene.begin_frame(Size::new(256, 256));
+    let mut frac = fragment(12.5, 16.0);
+    frac.kind = FragmentKind::Custom;
+    assert_eq!(
+        cache.reuse(&scene, &frac, painted(0), None),
+        Reuse::Encode,
+        "a chunk with a MonoSprite must not replay at a half-pixel offset"
+    );
+
+    let mut whole = fragment(20.0, 19.0);
+    whole.kind = FragmentKind::Custom;
+    assert_eq!(
+        cache.reuse(&scene, &whole, painted(0), None),
+        Reuse::Replay(Size::new(DevicePx(8.0), DevicePx(3.0))),
+    );
+
+    let mut subpixel_frag = fragment(12.0, 16.0);
+    subpixel_frag.key = key(2);
+    subpixel_frag.kind = FragmentKind::Custom;
+    scene.begin_chunk_capture(cache.take_capture_scratch());
+    scene.push_subpixel_sprite(SubpixelSprite::new(
+        subpixel_frag.border_box,
+        tile(TextureKind::Subpixel),
+        Color::srgb_u8(255, 255, 255, 255),
+    ));
+    let subpixel_chunk = scene.take_chunk_capture();
+    assert_eq!(subpixel_chunk.subpixel_sprites.len(), 1);
+    cache.encoded(
+        &mut scene,
+        &subpixel_frag,
+        painted(0),
+        Encoding {
+            chunk: subpixel_chunk,
+            resources: &[],
+            complete: true,
+            layer: Default::default(),
+        },
+        &NoResources,
+    );
+    scene.begin_frame(Size::new(256, 256));
+    let mut subpixel_frac = fragment(12.5, 16.0);
+    subpixel_frac.key = key(2);
+    subpixel_frac.kind = FragmentKind::Custom;
+    assert_eq!(
+        cache.reuse(&scene, &subpixel_frac, painted(0), None),
+        Reuse::Encode,
+        "a chunk with a SubpixelSprite must not replay at a half-pixel offset"
+    );
+}

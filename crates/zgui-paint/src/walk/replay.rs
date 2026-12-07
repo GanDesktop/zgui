@@ -530,8 +530,10 @@ impl PaintCache {
     /// `phase` is the sixteenth-pixel phase of a drawing fragment's origin on the device. A record
     /// holding a layer sprite replays only at the phase it was rasterised for. A provisional layer
     /// never replays, and a promotable record encodes again after [`PROMOTE_REPLAYS`] drawn
-    /// replays. A record with a [window](Record::window) replays only while the window holds what
-    /// is shown.
+    /// replays. A record holding text or nearest-sampled coverage sprites replays only across
+    /// whole-pixel moves, so its tiles stay on the pixel grid and keep the subpixel phase they were
+    /// rasterised for. A record with a [window](Record::window) replays only while the window holds
+    /// what is shown.
     pub fn reuse(
         &self,
         scene: &Scene,
@@ -566,10 +568,16 @@ impl PaintCache {
         if record.clip_hash != scene.clips.content_hash(painted.clip) {
             return Reuse::Encode;
         }
-        let offset = Size::new(
+        let mut offset = Size::new(
             DevicePx(fragment.border_box.origin.x.0 - record.border_box.origin.x.0),
             DevicePx(fragment.border_box.origin.y.0 - record.border_box.origin.y.0),
         );
+        if needs_whole_pixel_replay(record, fragment) {
+            let Some(snapped) = whole_pixel_offset(offset) else {
+                return Reuse::Encode;
+            };
+            offset = snapped;
+        }
         if let Some(window) = record.window
             && !holds_shown(scene, &painted, window, offset)
         {
@@ -789,6 +797,45 @@ impl PaintCache {
             .copied()
             .filter(|key| !owner.contains(*key))
             .collect()
+    }
+}
+
+/// How close to a whole device pixel a replay offset has to be to count as a whole-pixel shift
+/// for chunks holding text or nearest-sampled coverage sprites.
+///
+/// An integer layout shift of a fractionally placed line (`(x + f) - (x0 + f)`) can carry a few
+/// ULPs of floating-point subtraction noise at large coordinates; anything larger moves the
+/// sprites off their integer pixel grid and changes the subpixel phase they were rasterised for.
+const WHOLE_PIXEL_EPS: f32 = 1e-3;
+
+/// Whether `record` holds text or nearest-sampled coverage sprites whose rasterised phase and
+/// atlas texels stay exact only under a whole-pixel translation.
+///
+/// Glyph tiles are rasterised for one horizontal subpixel phase and placed on whole device pixels
+/// by [`PenPosition::bounds`](zgui_text::PenPosition::bounds), and monochrome/subpixel coverage
+/// atlases are sampled with `Nearest`. Replaying such a chunk at a fractional offset pushes its
+/// quads off the pixel grid — at half-pixel shifts every fragment lands on a texel boundary,
+/// duplicating columns and splitting vertical stems along the quad's triangle diagonal.
+fn needs_whole_pixel_replay(record: &Record, fragment: &Fragment) -> bool {
+    matches!(
+        fragment.kind,
+        FragmentKind::Line { .. } | FragmentKind::TextRun { .. }
+    ) || !record.prims.mono_sprites.is_empty()
+        || !record.prims.subpixel_sprites.is_empty()
+}
+
+/// Snaps `offset` to whole device pixels when both axes lie within [`WHOLE_PIXEL_EPS`] of an
+/// integer, or returns `None` when the movement is fractional.
+fn whole_pixel_offset(offset: Size<DevicePx, Device>) -> Option<Size<DevicePx, Device>> {
+    let rx = offset.width.0.round();
+    let ry = offset.height.0.round();
+    if (offset.width.0 - rx).abs() <= WHOLE_PIXEL_EPS
+        && (offset.height.0 - ry).abs() <= WHOLE_PIXEL_EPS
+    {
+        let clean = |value: f32| if value == 0.0 { 0.0 } else { value };
+        Some(Size::new(DevicePx(clean(rx)), DevicePx(clean(ry))))
+    } else {
+        None
     }
 }
 
