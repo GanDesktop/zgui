@@ -925,3 +925,101 @@ fn a_caret_stands_in_the_focused_field_alone_when_another_shows_the_same_text() 
         "the caret stands in the field without focus: {carets:?}"
     );
 }
+
+#[test]
+fn ime_cursor_area_stays_in_window_space_across_caret_blink() {
+    use zgui_runtime::caret::blink::HALF_PERIOD;
+
+    // A floating container placed away from the window's top-left corner whose child editor sits
+    // at `(1, 1)` in parent-local coordinates: if IME ever falls back to parent-relative
+    // `border_box()` during a dark blink phase, the reported cursor area jumps to `(1, 1)`.
+    const FLOATING: &str = ".root { position: relative; width: 400px; height: 300px }
+                            .popover { position: absolute; left: 160px; top: 120px; width: 200px; border: 1px solid rgb(0, 0, 0) }
+                            editor { display: block; width: 198px; height: 40px; padding: 8px; color: rgb(0, 102, 204) }";
+    let editor = NodeRef::new();
+    let harness = support::app_with_text(FLOATING, move |cx: &mut BuildCx<'_>| {
+        Box::new(
+            zgui_elements::column()
+                .class("root")
+                .child(
+                    zgui_elements::column()
+                        .class("popover")
+                        .child(zgui_elements::editor().node_ref(editor).child("ab")),
+                )
+                .into_view()
+                .build(cx),
+        )
+    });
+    let mut script = Script { harness, editor };
+    script.harness.settle(8);
+    script.press_named(NamedKey::Tab, KeyCode::Tab);
+
+    let last_ime = |s: &Script| {
+        s.harness
+            .platform()
+            .offscreens()
+            .first()
+            .and_then(|surface| surface.last_text_input())
+            .flatten()
+    };
+
+    let lit = last_ime(&script).expect("focusing the editor enables text input");
+    assert!(
+        lit.caret_origin.x.0 >= 160.0 && lit.caret_origin.y.0 >= 120.0,
+        "initial IME caret area should be in window coordinates, got {:?}",
+        lit.caret_origin
+    );
+
+    // Advance into the dark blink phase and verify both caret_rect() and the platform IME area
+    // stay anchored inside the floating editor instead of jumping to the window corner.
+    script.harness.advance(HALF_PERIOD + Duration::from_millis(10));
+    script.harness.settle(4);
+    assert!(
+        script.carets().is_empty(),
+        "caret should be in the dark blink phase"
+    );
+    let dark = last_ime(&script).expect("text input stays enabled during dark blink phase");
+    assert_eq!(
+        (dark.caret_origin, dark.caret_size),
+        (lit.caret_origin, lit.caret_size),
+        "IME caret area must not jump during caret blink-off"
+    );
+}
+
+#[test]
+fn ime_cursor_area_for_empty_floating_editor_uses_window_coordinates() {
+    const FLOATING: &str = ".root { position: relative; width: 400px; height: 300px }
+                            .popover { position: absolute; left: 160px; top: 120px; width: 200px; border: 1px solid rgb(0, 0, 0) }
+                            editor { display: block; width: 198px; height: 40px; padding: 8px; color: rgb(0, 102, 204) }";
+    let editor = NodeRef::new();
+    let harness = support::app_with_text(FLOATING, move |cx: &mut BuildCx<'_>| {
+        Box::new(
+            zgui_elements::column()
+                .class("root")
+                .child(
+                    zgui_elements::column()
+                        .class("popover")
+                        .child(zgui_elements::editor().node_ref(editor)),
+                )
+                .into_view()
+                .build(cx),
+        )
+    });
+    let mut script = Script { harness, editor };
+    script.harness.settle(8);
+    script.press_named(NamedKey::Tab, KeyCode::Tab);
+
+    let area = script
+        .harness
+        .platform()
+        .offscreens()
+        .first()
+        .and_then(|surface| surface.last_text_input())
+        .flatten()
+        .expect("focusing an empty floating editor enables text input");
+    assert!(
+        area.caret_origin.x.0 >= 160.0 && area.caret_origin.y.0 >= 120.0,
+        "empty floating editor IME area must be in window coordinates, got {:?}",
+        area.caret_origin
+    );
+}

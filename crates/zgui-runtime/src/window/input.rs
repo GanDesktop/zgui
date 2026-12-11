@@ -613,13 +613,7 @@ impl Window {
         if custom_ime {
             let layout = self.layout.borrow();
             let first = *layout.boxes_of(node).first()?;
-            let resolved = layout.layout_of(first)?;
-            let box_ = zgui_layout::fragment::transform::placed::window_box(
-                &layout,
-                first,
-                &self.host.placements(),
-            )
-            .unwrap_or_else(|| resolved.border_box());
+            let box_ = box_in_window(&layout, first, &self.host.placements())?;
             let max_w = box_.size.width.0.max(0.0);
             let max_h = box_.size.height.0.max(0.0);
             let (dx, dy, height) = {
@@ -667,7 +661,7 @@ impl Window {
         }
         let layout = self.layout.borrow();
         let first = *layout.boxes_of(node).first()?;
-        let box_ = layout.layout_of(first)?.border_box();
+        let box_ = box_in_window(&layout, first, &self.host.placements())?;
         Some(zgui_input::ime::caret_area(
             box_.origin,
             box_.size.height,
@@ -1203,6 +1197,42 @@ pub(crate) fn takes_custom_ime(document: &zgui_dom::Document, node: zgui_dom::No
         && zgui_dom::Node::new(record)
             .attr("data-zgui-ime")
             .is_some_and(|value| value.as_str() == "true")
+}
+
+/// Resolves `box_key`'s border box in window device coordinates, falling back to accumulating
+/// parent-relative origins up to the nearest composed ancestor when the box emits no fragment of
+/// its own (e.g. an empty, transparent, borderless editor).
+fn box_in_window(
+    layout: &zgui_layout::LayoutStore,
+    box_key: zgui_dom::side::BoxKey,
+    placements: &zgui_scene::Placements,
+) -> Option<zgui_geom::Rect<zgui_geom::DevicePx, zgui_geom::Device>> {
+    if let Some(rect) =
+        zgui_layout::fragment::transform::placed::window_box(layout, box_key, placements)
+    {
+        return Some(rect);
+    }
+    let resolved = layout.layout_of(box_key)?;
+    let mut x = resolved.origin.x.0;
+    let mut y = resolved.origin.y.0;
+    let mut ancestor = layout.node(box_key).parent;
+    while let Some(parent) = ancestor {
+        if let Some(parent_rect) =
+            zgui_layout::fragment::transform::placed::window_box(layout, parent, placements)
+        {
+            x += parent_rect.origin.x.0;
+            y += parent_rect.origin.y.0;
+            break;
+        }
+        let parent_resolved = layout.layout_of(parent)?;
+        x += parent_resolved.origin.x.0;
+        y += parent_resolved.origin.y.0;
+        ancestor = layout.node(parent).parent;
+    }
+    Some(zgui_geom::Rect::new(
+        zgui_geom::Point::new(zgui_geom::DevicePx(x), zgui_geom::DevicePx(y)),
+        resolved.size,
+    ))
 }
 
 /// Parses an optional finite CSS-pixel coordinate or extent attribute on a custom IME element.

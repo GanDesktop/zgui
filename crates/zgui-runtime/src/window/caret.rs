@@ -193,6 +193,41 @@ impl Window {
                 ));
             }
         }
+        // When the caret is in its dark blink phase, the draw plan intentionally omits the caret
+        // mark so nothing is painted, but the insertion point itself has not moved — resolve it
+        // from the laid-out lines so input methods keep their candidate window anchored.
+        let selection = self.editors.shown_selection(node)?;
+        let located = Located::of(&layout, &self.text, node)?;
+        let caret = located.caret(selection.focus, selection.affinity)?;
+        let line_origin = located.line_origin(caret.line)?;
+        let offset_x = caret.origin.x.0 - line_origin.x.0;
+        let offset_y = caret.origin.y.0 - line_origin.y.0;
+        let size = zgui_geom::Size::new(
+            DevicePx(crate::caret::caret_width(self.scale)),
+            DevicePx(caret.height.0),
+        );
+        for frag in layout.fragments_of_box(box_) {
+            let Some(fragment) = layout.fragment(*frag) else {
+                continue;
+            };
+            let FragmentKind::Line { paragraph, line } = fragment.kind else {
+                continue;
+            };
+            if paragraph == located.paragraph && line == caret.line as u16 {
+                let rect = Rect::new(
+                    Point::new(
+                        DevicePx(fragment.border_box.origin.x.0 + offset_x),
+                        DevicePx(fragment.border_box.origin.y.0 + offset_y),
+                    ),
+                    size,
+                );
+                return Some(zgui_layout::fragment::transform::placed::onto_device(
+                    rect,
+                    fragment.transform,
+                    &placements,
+                ));
+            }
+        }
         None
     }
 
