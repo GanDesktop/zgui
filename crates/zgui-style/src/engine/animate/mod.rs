@@ -87,12 +87,23 @@ impl StyleEngine {
         let Some(element) = node.as_element() else {
             return;
         };
+        // Skip hidden and unstyled elements: an ordinary traversal styles them from their rules
+        // once shown, and creating empty style data on an unstyled element violates the engine's
+        // invariant that every styled record carries a primary style.
+        if hidden::is_hidden(document, node) {
+            return;
+        }
         // The borrow is scoped rather than dropped by name. What it guards is a borrow flag that
         // exists only in an unoptimised build, so a `drop` call here would be a no-op the optimiser
         // sees through and a lint reports — while a block ends the borrow in both builds and says
         // why: nothing below this point may hold the element's data.
         {
-            let mut data = element.ensure_style_data();
+            let Some(mut data) = element.mutate_data() else {
+                return;
+            };
+            if !data.has_styles() {
+                return;
+            }
             data.hint
                 .insert(RestyleHint::RESTYLE_CSS_ANIMATIONS | RestyleHint::RESTYLE_CSS_TRANSITIONS);
         }

@@ -785,12 +785,14 @@ fn note_children<'doc, F>(
             {
                 child_data.hint = RestyleHint::empty();
             }
-            child_data.invalidate_style_if_needed(
-                child,
-                context.shared,
-                Some(&context.thread_local.stack_limit_checker),
-                &mut context.thread_local.selector_caches,
-            );
+            if child_data.has_styles() {
+                child_data.invalidate_style_if_needed(
+                    child,
+                    context.shared,
+                    Some(&context.thread_local.stack_limit_checker),
+                    &mut context.thread_local.selector_caches,
+                );
+            }
         }
 
         // The engine's reasons to visit the child are noted below the parent, where the document's
