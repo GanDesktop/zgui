@@ -1,4 +1,5 @@
-//! The authoring surface: `view!`, `#[component]`, `#[slot]`, `variants!`, `css!` and `style!`.
+//! The authoring surface: `view!`, `#[component]`, `#[slot]`, `variants!`, `css!`, `include_css!`
+//! and `style!`.
 //!
 //! A user interface is written as nested calls with typed attributes, and a component is written
 //! as an ordinary function. Neither is a new language: `view!` expands to a builder chain, and
@@ -350,6 +351,27 @@ pub fn variants(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn css(input: TokenStream) -> TokenStream {
     css::expand_css(input.into())
+        .unwrap_or_else(as_expression)
+        .into()
+}
+
+/// Checks one or more CSS files at compile time and includes their text as `&'static str`.
+///
+/// Paths are resolved relative to the calling Rust source file, matching [`core::include_str!`].
+/// Multiple paths are joined with a newline between them. Each file is structurally checked at
+/// compile time using the same rules as [`css!`], and the expansion delegates to
+/// [`core::include_str!`] so Cargo tracks every file for incremental rebuilds.
+///
+/// ```ignore
+/// use zgui_view_macro::include_css;
+///
+/// const SHEET: &str = include_css!("button.css");
+/// const BUNDLE: &str = include_css!("base.css", "theme.css");
+/// ```
+#[proc_macro]
+pub fn include_css(input: TokenStream) -> TokenStream {
+    let caller_file = proc_macro::Span::call_site().local_file();
+    css::expand_include_css(input.into(), caller_file.as_deref())
         .unwrap_or_else(as_expression)
         .into()
 }

@@ -86,7 +86,7 @@ pub use zgui_vocab::prop::PropValue;
 
 /// A view written as nested tags, a component written as a function, and the styling that goes
 /// with them.
-pub use zgui_view_macro::{component, css, slot, style, variants, view};
+pub use zgui_view_macro::{component, css, include_css, slot, style, variants, view};
 
 /// What `tabindex` takes.
 pub use zgui_elements::Focus;

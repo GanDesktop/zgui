@@ -1,0 +1,4 @@
+.broken {
+    // line comment is invalid in CSS
+    color: red;
+}
