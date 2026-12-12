@@ -234,6 +234,108 @@ fn an_external_texture_is_drawn_where_its_quad_says_and_clipped_like_everything_
 }
 
 #[test]
+fn a_transformed_external_texture_is_clipped_at_its_device_position() {
+    // An external surface inside a scrolled container draws in the container's content space while
+    // the scrollport clip is measured in device space. Evaluating the clip at the untransformed
+    // vertex coordinate lets scrolled content bleed above the scrollport and cuts away content
+    // scrolled into view near the bottom.
+    let Some(mut renderer) = plain_renderer() else {
+        return;
+    };
+    let gpu = std::sync::Arc::clone(renderer.gpu());
+    let texture = gpu.device().create_texture(&wgpu::TextureDescriptor {
+        label: Some("test.external.scrolled"),
+        size: wgpu::Extent3d {
+            width: 2,
+            height: 2,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    gpu.queue().write_texture(
+        texture.as_image_copy(),
+        &[0, 0, 255, 255].repeat(4),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(8),
+            rows_per_image: Some(2),
+        },
+        wgpu::Extent3d {
+            width: 2,
+            height: 2,
+            depth_or_array_layers: 1,
+        },
+    );
+
+    let id = zgui_scene::ExternalTextureId(8);
+    renderer.register_external(zgui_render::ExternalTexture {
+        id,
+        handle: zgui_render::TextureHandle(0),
+        size: Size::new(2, 2),
+        premultiplied: true,
+    });
+    assert!(renderer.attach_external(id, &texture));
+
+    let mut scene = Scene::new();
+    scene.begin_frame(Size::new(SIDE, SIDE));
+    let white = scene
+        .paints
+        .add(zgui_scene::Paint::Solid(opaque(255, 255, 255)));
+    scene.push_quad(Quad::filled(
+        rect(0.0, 0.0, SIDE as f32, SIDE as f32),
+        white,
+    ));
+
+    // Scrollport occupies y = 40..112 in viewport space; content is scrolled down by 48 px.
+    let clip = scene
+        .clips
+        .only(zgui_scene::ClipLink::rect(rect(16.0, 40.0, 96.0, 72.0)));
+    let owner = zgui_scene::PropertyOwner::new(11).expect("non-zero owner");
+    let viewport = scene.spatial.viewport();
+    let scrolled = scene.spatial.space_of(
+        viewport,
+        owner,
+        zgui_scene::OwnSpace::of(
+            Some(zgui_geom::Matrix4::translation(0.0, -48.0, 0.0)),
+            None,
+            false,
+        ),
+    );
+    // In content space: y = 60..156 -> on device: y = 12..108.
+    let mut quad = zgui_scene::ExternalQuad::new(rect(16.0, 60.0, 96.0, 96.0), id).clipped(clip);
+    quad.transform = scrolled;
+    scene.push_external(quad);
+    scene.finish(&DamageSet::full());
+
+    let pixels = present(&mut renderer, &scene);
+    assert_eq!(
+        pixels.rgba(40, 24),
+        [255, 255, 255, 255],
+        "scrolled past the top of the scrollport (device y=24, local y=72) must stay clipped"
+    );
+    assert_eq!(
+        pixels.rgba(40, 50),
+        [0, 0, 255, 255],
+        "inside the scrollport near the top"
+    );
+    assert_eq!(
+        pixels.rgba(40, 80),
+        [0, 0, 255, 255],
+        "scrolled into the lower scrollport (device y=80, local y=128) must remain visible"
+    );
+    assert_eq!(
+        pixels.rgba(40, 118),
+        [255, 255, 255, 255],
+        "below the scrollport"
+    );
+}
+
+#[test]
 fn an_answer_that_changed_the_surface_makes_the_next_frame_redraw_all_of_it() {
     // Two of the seven answers say the surface is no longer the one the frame was composed
     // against, and nothing observed what the compositor did with it in between — so what the
