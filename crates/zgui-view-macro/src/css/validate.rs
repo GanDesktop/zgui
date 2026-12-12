@@ -25,6 +25,15 @@ struct Position {
 
 /// Checks one block of CSS.
 pub(crate) fn validate(css: &str, span: Span) -> syn::Result<()> {
+    validate_with_source(css, None, span)
+}
+
+/// Checks one CSS file, naming `path` in any diagnostic.
+pub(crate) fn validate_file(css: &str, path: &str, span: Span) -> syn::Result<()> {
+    validate_with_source(css, Some(path), span)
+}
+
+fn validate_with_source(css: &str, source: Option<&str>, span: Span) -> syn::Result<()> {
     let bytes: Vec<char> = css.chars().collect();
     let mut index = 0;
     let mut depth: Vec<usize> = Vec::new();
@@ -39,7 +48,13 @@ pub(crate) fn validate(css: &str, span: Span) -> syn::Result<()> {
                 index += 2;
                 loop {
                     if index + 1 >= bytes.len() {
-                        return Err(error(css, start, span, "this comment is never closed"));
+                        return Err(error(
+                            css,
+                            source,
+                            start,
+                            span,
+                            "this comment is never closed",
+                        ));
                     }
                     if bytes[index] == '*' && bytes[index + 1] == '/' {
                         index += 2;
@@ -56,6 +71,7 @@ pub(crate) fn validate(css: &str, span: Span) -> syn::Result<()> {
             {
                 return Err(error(
                     css,
+                    source,
                     index,
                     span,
                     "`//` is not a comment in CSS\n\n\
@@ -68,7 +84,13 @@ pub(crate) fn validate(css: &str, span: Span) -> syn::Result<()> {
                 index += 1;
                 loop {
                     if index >= bytes.len() || bytes[index] == '\n' {
-                        return Err(error(css, start, span, "this string is never closed"));
+                        return Err(error(
+                            css,
+                            source,
+                            start,
+                            span,
+                            "this string is never closed",
+                        ));
                     }
                     if bytes[index] == '\\' {
                         index += 2;
@@ -86,16 +108,18 @@ pub(crate) fn validate(css: &str, span: Span) -> syn::Result<()> {
             ')' | ']' if depth.pop().is_none() => {
                 return Err(error(
                     css,
+                    source,
                     index,
                     span,
                     &format!("`{character}` closes something that was never opened"),
                 ));
             }
             '{' => {
-                let prelude = css_slice(&bytes, segment_start, index);
+                let prelude = strip_block_comments(&css_slice(&bytes, segment_start, index));
                 if prelude.trim().is_empty() {
                     return Err(error(
                         css,
+                        source,
                         index,
                         span,
                         "this block has no selector\n\n\
@@ -109,18 +133,19 @@ pub(crate) fn validate(css: &str, span: Span) -> syn::Result<()> {
                 if brace_depth == 0 {
                     return Err(error(
                         css,
+                        source,
                         index,
                         span,
                         "`}` closes a block that was never opened",
                     ));
                 }
-                check_declaration(&bytes, segment_start, index, css, span)?;
+                check_declaration(&bytes, segment_start, index, css, source, span)?;
                 brace_depth -= 1;
                 segment_start = index + 1;
             }
             ';' => {
                 if brace_depth > 0 {
-                    check_declaration(&bytes, segment_start, index, css, span)?;
+                    check_declaration(&bytes, segment_start, index, css, source, span)?;
                 }
                 segment_start = index + 1;
             }
@@ -129,12 +154,13 @@ pub(crate) fn validate(css: &str, span: Span) -> syn::Result<()> {
         index += 1;
     }
     if let Some(open) = depth.first() {
-        return Err(error(css, *open, span, "this is never closed"));
+        return Err(error(css, source, *open, span, "this is never closed"));
     }
     if brace_depth > 0 {
         let opened = bytes.iter().rposition(|character| *character == '{');
         return Err(error(
             css,
+            source,
             opened.unwrap_or(0),
             span,
             "this block is never closed",
@@ -149,15 +175,17 @@ fn check_declaration(
     start: usize,
     end: usize,
     css: &str,
+    source: Option<&str>,
     span: Span,
 ) -> syn::Result<()> {
-    let segment = css_slice(text, start, end);
+    let segment = strip_block_comments(&css_slice(text, start, end));
     let trimmed = segment.trim();
     if trimmed.is_empty() || trimmed.starts_with('@') || trimmed.contains(':') {
         return Ok(());
     }
     Err(error(
         css,
+        source,
         start,
         span,
         &format!(
@@ -167,6 +195,47 @@ fn check_declaration(
     ))
 }
 
+/// Removes `/* … */` block comments outside quoted strings so comments never masquerade as
+/// selectors or malformed declarations.
+fn strip_block_comments(segment: &str) -> String {
+    let chars: Vec<char> = segment.chars().collect();
+    let mut out = String::with_capacity(segment.len());
+    let mut index = 0;
+    while index < chars.len() {
+        match chars[index] {
+            '/' if chars.get(index + 1) == Some(&'*') => {
+                index += 2;
+                while index + 1 < chars.len() && !(chars[index] == '*' && chars[index + 1] == '/') {
+                    index += 1;
+                }
+                index = (index + 2).min(chars.len());
+            }
+            quote @ ('"' | '\'') => {
+                out.push(quote);
+                index += 1;
+                while index < chars.len() {
+                    let ch = chars[index];
+                    out.push(ch);
+                    index += 1;
+                    if ch == '\\' && index < chars.len() {
+                        out.push(chars[index]);
+                        index += 1;
+                        continue;
+                    }
+                    if ch == quote {
+                        break;
+                    }
+                }
+            }
+            ch => {
+                out.push(ch);
+                index += 1;
+            }
+        }
+    }
+    out
+}
+
 /// The text between two character offsets.
 fn css_slice(text: &[char], start: usize, end: usize) -> String {
     text[start.min(text.len())..end.min(text.len())]
@@ -174,13 +243,17 @@ fn css_slice(text: &[char], start: usize, end: usize) -> String {
         .collect()
 }
 
-/// Builds the diagnostic, naming where in the block the problem is.
-fn error(css: &str, offset: usize, span: Span, message: &str) -> syn::Error {
+/// Builds the diagnostic, naming where in the block or file the problem is.
+fn error(css: &str, source: Option<&str>, offset: usize, span: Span, message: &str) -> syn::Error {
     let position = position_of(css, offset);
+    let location = match source {
+        Some(path) => format!("`{path}`"),
+        None => "the CSS".to_string(),
+    };
     syn::Error::new(
         span,
         format!(
-            "{message}\n\nnote: in the CSS at line {}, column {}",
+            "{message}\n\nnote: in {location} at line {}, column {}",
             position.line, position.column
         ),
     )
@@ -263,5 +336,28 @@ mod tests {
     fn an_unterminated_string_is_reported() {
         let error = check(".a::before { content: \"oops; }").expect_err("the string is open");
         assert!(error.contains("string is never closed"), "{error}");
+    }
+
+    #[test]
+    fn trailing_block_comment_in_rule_passes() {
+        check(".a { color: red; /* trailing remark */ }")
+            .expect("trailing comment inside block is valid CSS");
+        check(".a::before { content: \"/* literal */\"; }")
+            .expect("comment delimiter inside string is literal text");
+    }
+
+    #[test]
+    fn comment_only_prelude_still_requires_selector() {
+        let error = check("/* remark */ { color: red; }").expect_err("comment is not a selector");
+        assert!(error.contains("no selector"), "{error}");
+    }
+
+    #[test]
+    fn file_diagnostics_name_the_file() {
+        let error = super::validate_file(".a { color red; }", "button.css", Span::call_site())
+            .expect_err("declaration has no value");
+        let text = error.to_string();
+        assert!(text.contains("`button.css`"), "{text}");
+        assert!(text.contains("line 1"), "{text}");
     }
 }

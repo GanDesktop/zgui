@@ -1,0 +1,5 @@
+.fixture-a {
+    display: flex;
+    color: red;
+    /* trailing comment */
+}

@@ -142,7 +142,7 @@ pub use zgui_render_wgpu::GroupPrecision;
 pub use zgui_runtime::TextAntialiasing;
 
 /// A view written as nested calls, a component written as a function, and the styling macros.
-pub use zgui_view_macro::{component, css, slot, style, variants, view};
+pub use zgui_view_macro::{component, css, include_css, slot, style, variants, view};
 
 /// The crates a [`view!`](macro@view) expansion names.
 ///
