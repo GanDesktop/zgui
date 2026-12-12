@@ -663,3 +663,40 @@ fn a_custom_property_sets_the_thumb_colour() {
     harness.settle(8);
     assert_eq!(painted_color(&harness, THUMB), Some([0.0, 1.0, 0.0, 1.0]));
 }
+
+/// A 2D scroller whose child overflows both horizontally and vertically past both scrollbar gutters.
+const TWO_AXIS_CSS: &str = "
+root { display: block; width: 100%; height: 100%; overflow-x: auto; overflow-y: scroll }
+.filler { display: block; width: 800px; height: 600px; background-color: #202020 }
+";
+
+#[test]
+fn overflowing_content_is_clipped_out_of_scrollbar_gutters_and_horizontal_thumb_drags() {
+    let mut harness = page(TWO_AXIS_CSS, false);
+    harness.settle(8);
+
+    let h_thumb = bars(&harness)
+        .into_iter()
+        .find(|(axis, part, _)| {
+            *axis == zgui_layout::Axis::Horizontal && *part == ScrollbarPart::Thumb
+        })
+        .map(|(_, _, rect)| rect)
+        .expect("a horizontal thumb");
+    assert_eq!(h_thumb[1], 300.0 - GUTTER);
+
+    // Dragging the horizontal thumb works even though `.filler` is 600px tall and extends across
+    // the entire bottom edge behind the horizontal scrollbar gutter.
+    let y = h_thumb[1] + GUTTER / 2.0;
+    let x0 = h_thumb[0] + 10.0;
+    pointer(&mut harness, PointerAction::Moved, (x0, y));
+    pointer(&mut harness, PointerAction::Pressed, (x0, y));
+    pointer(&mut harness, PointerAction::Moved, (x0 + 40.0, y));
+    pointer(&mut harness, PointerAction::Released, (x0 + 40.0, y));
+
+    let container = scroller(&harness);
+    let scrolled_x = window(&harness).scroll().borrow().offset_of(container).x.0;
+    assert!(
+        scrolled_x > 40.0,
+        "dragging the horizontal thumb must scroll horizontally, got x={scrolled_x}"
+    );
+}

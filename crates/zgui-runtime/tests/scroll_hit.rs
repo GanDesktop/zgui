@@ -35,7 +35,7 @@ use zgui_vocab::{
 /// A list of fixed-height rows inside a scrollport a fraction of their height.
 const CSS: &str = "
 root { display: block; width: 400px; height: 300px }
-.port { display: block; width: 400px; height: 120px; overflow: scroll }
+.port { display: block; width: 400px; height: 120px; overflow-x: hidden; overflow-y: scroll }
 .row { display: block; width: 400px; height: 20px; background-color: #202020 }
 .hold { display: block; width: 400px; height: 1px; position: relative; transform: translate(1px, 0px) }
 .pin { position: fixed; top: 0px; left: 0px; width: 1px; height: 1px }

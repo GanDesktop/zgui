@@ -62,6 +62,7 @@ pub fn chain_for_children(
     declared: CustomProperties,
     padding_box: Rect<DevicePx, Device>,
     border: Edges<DevicePx>,
+    scrollbar: Size<DevicePx, Device>,
     scale: f32,
     shift: Size<DevicePx, Device>,
     space: zgui_scene::SpatialId,
@@ -70,11 +71,24 @@ pub fn chain_for_children(
     if !clips_children(style) {
         return parent;
     }
-    let radii = inner_radii(style, padding_box, border, scale);
+    let clip_rect = crate::fragment::build::scrollport_box_of(padding_box, scrollbar);
+    let mut radii = inner_radii(style, padding_box, border, scale);
+    // Scrollbars occupy strips along the far edges of the padding box; corners abutting a
+    // reserved gutter sit inside the outer border curve and stay square so scrolled content is
+    // clipped cleanly at the gutter edge without painting over or intercepting the bars.
+    if scrollbar.width.0 > 0.0 {
+        radii.top_right = Vec2::splat(DevicePx(0.0));
+        radii.bottom_right = Vec2::splat(DevicePx(0.0));
+    }
+    if scrollbar.height.0 > 0.0 {
+        radii.bottom_left = Vec2::splat(DevicePx(0.0));
+        radii.bottom_right = Vec2::splat(DevicePx(0.0));
+    }
+    let radii = radii.fit_within(clip_rect.size);
     clips.push_named(
         parent,
         ClipLink::RoundedRect {
-            rect: padding_box,
+            rect: clip_rect,
             radii,
             // The clip a box gives its children is cut the way the box is: content inside a
             // squircle card that was clipped to the ellipse those radii describe would show its
@@ -183,6 +197,7 @@ mod tests {
             CustomProperties::ALL,
             rect(),
             Edges::ZERO,
+            Size::ZERO,
             1.0,
             UNMOVED,
             zgui_scene::SpatialId::VIEWPORT,
@@ -206,6 +221,7 @@ mod tests {
             CustomProperties::ALL,
             rect(),
             Edges::ZERO,
+            Size::ZERO,
             1.0,
             UNMOVED,
             zgui_scene::SpatialId::VIEWPORT,
@@ -223,6 +239,7 @@ mod tests {
             CustomProperties::ALL,
             rect().translate(by),
             Edges::ZERO,
+            Size::ZERO,
             1.0,
             by,
             zgui_scene::SpatialId::VIEWPORT,
@@ -250,6 +267,7 @@ mod tests {
             CustomProperties::ALL,
             rect(),
             Edges::ZERO,
+            Size::ZERO,
             1.0,
             UNMOVED,
             zgui_scene::SpatialId::VIEWPORT,
@@ -268,6 +286,7 @@ mod tests {
             CustomProperties::ALL,
             wider,
             Edges::ZERO,
+            Size::ZERO,
             1.0,
             UNMOVED,
             zgui_scene::SpatialId::VIEWPORT,
@@ -295,5 +314,35 @@ mod tests {
         };
         let radii = inner_radii(&style, rect(), border, 1.0);
         assert!(radii.is_square());
+    }
+
+    #[test]
+    fn a_scroll_container_clip_excludes_reserved_scrollbar_gutters() {
+        let mut draft = StyleDraft::initial();
+        draft.box_group().overflow_x = zgui_css::values::size::OverflowValue::Auto;
+        draft.box_group().overflow_y = zgui_css::values::size::OverflowValue::Scroll;
+        let style = draft.build();
+        let mut clips = ClipTable::rooted();
+        let chain = chain_for_children(
+            &mut clips,
+            ClipId::ROOT,
+            &style,
+            CustomProperties::ALL,
+            rect(),
+            Edges::ZERO,
+            Size::new(DevicePx(15.0), DevicePx(15.0)),
+            1.0,
+            UNMOVED,
+            zgui_scene::SpatialId::VIEWPORT,
+            owner(1),
+        );
+        assert_eq!(
+            clips.bounds(chain),
+            Rect::new(
+                Point::new(DevicePx(0.0), DevicePx(0.0)),
+                Size::new(DevicePx(85.0), DevicePx(35.0)),
+            ),
+            "children are clipped before the vertical and horizontal scrollbar gutters"
+        );
     }
 }

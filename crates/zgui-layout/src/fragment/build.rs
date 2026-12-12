@@ -398,6 +398,7 @@ pub(crate) fn place(
         declared,
         padding_box,
         border,
+        scrollbar,
         scale,
         Size::new(DevicePx(shift.0), DevicePx(shift.1)),
         // The box's own space, transform and all: a transform on a clipping box carries its clip
@@ -427,7 +428,7 @@ pub(crate) fn place(
         from.scroll
     };
     let scrollport = if scrolls {
-        padding_box
+        scrollport_box_of(padding_box, scrollbar)
     } else if fixed {
         // Out of the content spaces the fixed box does not move with.
         let back = from.fixed.offset;
@@ -551,6 +552,21 @@ pub(crate) fn padding_box_of(
     border: Edges<DevicePx>,
 ) -> Rect<DevicePx, Device> {
     border_box.inset(border)
+}
+
+/// The scrollport inside `padding_box`: the padding box less any reserved scrollbar gutters.
+#[inline]
+pub(crate) fn scrollport_box_of(
+    padding_box: Rect<DevicePx, Device>,
+    scrollbar: Size<DevicePx, Device>,
+) -> Rect<DevicePx, Device> {
+    Rect::new(
+        padding_box.origin,
+        Size::new(
+            DevicePx((padding_box.size.width.0 - scrollbar.width.0).max(0.0)),
+            DevicePx((padding_box.size.height.0 - scrollbar.height.0).max(0.0)),
+        ),
+    )
 }
 
 /// The content box inside `padding_box`: less the padding, and less the room the scrollbars take.
