@@ -243,9 +243,10 @@ pub(crate) fn run_pass(
 /// child whether it needs a visit — which is a probe of every row of a list for a class toggled
 /// on one cell of one of them. The document's dirty-child records already say which child that
 /// is, so the start descends while an element owes nothing itself, carries no snapshot and no
-/// hint of the engine's, and has exactly one child with style work under it. An element with a
-/// snapshot stops the descent above it, because the invalidation the snapshot runs can reach the
-/// element's later siblings, and those are only visited from their parent.
+/// hint of the engine's, is visible, and has exactly one child with style work under it. A
+/// `display: none` element stops the descent so the traversal never enters its cleared subtree.
+/// An element with a snapshot stops the descent above it, because the invalidation the snapshot
+/// runs can reach the element's later siblings, and those are only visited from their parent.
 fn traversal_start<'doc>(document: &'doc Document, root: Node<'doc>) -> Node<'doc> {
     use style::dom::TElement;
 
@@ -258,9 +259,9 @@ fn traversal_start<'doc>(document: &'doc Document, root: Node<'doc>) -> Node<'do
         if own.intersects(zgui_dom::stylo::flags::STYLE_WORK)
             || current.has_snapshot()
             || current.has_custom_map_changed()
-            || current
-                .borrow_data()
-                .is_none_or(|data| !data.has_styles() || !data.hint.is_empty())
+            || current.borrow_data().is_none_or(|data| {
+                !data.has_styles() || data.styles.is_display_none() || !data.hint.is_empty()
+            })
         {
             return current;
         }

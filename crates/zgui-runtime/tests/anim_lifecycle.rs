@@ -257,3 +257,107 @@ fn content_kept_mounted_for_an_exit_animation_of_no_length_is_unmounted_when_it_
         "the exit of no length ended and the surface was never taken away"
     );
 }
+
+const HIDE_ON_CLICK_CSS: &str = "root { display: block; width: 400px; height: 300px }
+                                 .header { display: block; width: 200px; height: 100px }
+                                 .header.hidden { display: none }
+                                 .wrap { display: block; width: 200px; height: 100px }
+                                 .btn { display: block; width: 200px; height: 100px;
+                                        background-color: rgb(16, 16, 16);
+                                        transition: background-color 200ms linear }
+                                 .btn:hover { background-color: rgb(240, 240, 240) }
+                                 .btn:hover .icon { opacity: 0 }
+                                 .icon { display: block; width: 16px; height: 16px; opacity: 1 }";
+
+#[test]
+fn clicking_a_hover_transitioning_button_that_hides_its_ancestor_does_not_panic() {
+    let hidden = RwSignal::new(false);
+    let btn_ref: Rc<Cell<Option<NodeRef>>> = Rc::default();
+    let record_btn = Rc::clone(&btn_ref);
+
+    let mut harness = support::app(HIDE_ON_CLICK_CSS, move |cx: &mut BuildCx<'_>| {
+        let handle = NodeRef::new();
+        record_btn.set(Some(handle));
+        let view = zgui_elements::r#box()
+            .class("header")
+            .class_toggle(zgui_view::ClassName::new("hidden"), move || hidden.get())
+            .child(
+                zgui_elements::r#box().class("wrap").child(
+                    zgui_elements::r#box()
+                        .class("btn")
+                        .node_ref(handle)
+                        .on(
+                            zgui_view::events::CLICK,
+                            move |_ev: &mut zgui_view::EventCx<'_, zgui_view::events::Click>| {
+                                hidden.set(true);
+                            },
+                        )
+                        .child(zgui_elements::r#box().class("icon")),
+                ),
+            )
+            .into_view();
+        Box::new(view.build(cx)) as Box<dyn zgui_view::Anchor>
+    });
+    harness.settle(8);
+
+    let at = Point::new(CssPx(20.0), CssPx(20.0));
+    harness.deliver_to_first(SurfaceEvent::Pointer {
+        event: PointerEvent::mouse(at),
+        action: PointerAction::Moved,
+        modifiers: Modifiers::NONE,
+        timestamp: Timestamp::ORIGIN,
+    });
+    harness.pump();
+    harness.advance(FRAME);
+    harness.pump();
+
+    assert_eq!(
+        btn_ref
+            .get()
+            .expect("the button was built")
+            .running_animations(),
+        1,
+        "hover transition must be active before clicking"
+    );
+
+    let t1 = Timestamp::from_origin(FRAME);
+    harness.deliver_to_first(SurfaceEvent::Pointer {
+        event: PointerEvent::mouse(at).with_button(zgui_vocab::PointerButton::Primary),
+        action: PointerAction::Pressed,
+        modifiers: Modifiers::NONE,
+        timestamp: t1,
+    });
+    harness.pump();
+    harness.advance(FRAME);
+    harness.pump();
+
+    let t2 = Timestamp::from_origin(FRAME * 2);
+    harness.deliver_to_first(SurfaceEvent::Pointer {
+        event: PointerEvent::mouse(at).with_button(zgui_vocab::PointerButton::Primary),
+        action: PointerAction::Released,
+        modifiers: Modifiers::NONE,
+        timestamp: t2,
+    });
+    harness.pump();
+    assert!(hidden.get_untracked(), "clicking the button hid its header");
+
+    // Frame immediately after hiding: rehit recorded a hover-leave snapshot on the hidden button
+    // and the animator retired its paint override.
+    for _ in 0..8 {
+        harness.advance(FRAME);
+        harness.pump();
+    }
+
+    // Restoring the header styles the button again cleanly.
+    hidden.set(false);
+    harness.settle(8);
+    assert!(
+        btn_ref
+            .get()
+            .expect("the button was built")
+            .window_bounds()
+            .is_some(),
+        "showing the header again lays out the button"
+    );
+    harness.shut_down();
+}

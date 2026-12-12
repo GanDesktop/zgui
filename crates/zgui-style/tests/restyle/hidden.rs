@@ -200,3 +200,101 @@ fn a_marked_field_put_back_under_a_hidden_page_is_styled_when_the_page_is_shown(
         "the field is styled on the shown page: {field}"
     );
 }
+
+#[test]
+fn marking_a_hidden_descendant_with_a_hover_snapshot_does_not_restyle_or_panic() {
+    const HOVER_SHEET: &str = "root { display: block }
+                               .host { display: block }
+                               .page { display: block }
+                               .host.hidden .page { display: none }
+                               .btn { display: block; background-color: rgb(0, 0, 0);
+                                      transition: background-color 200ms linear }
+                               .btn:hover { background-color: rgb(200, 200, 200) }
+                               .btn:hover .icon { opacity: 0 }
+                               .icon { display: block; opacity: 1 }";
+    let mut harness = Harness::new();
+    harness.add_author(HOVER_SHEET);
+    let host = harness.append(harness.root, "box");
+    harness.set_classes(host, &["host"]);
+    let page = harness.append(host, "box");
+    harness.set_classes(page, &["page"]);
+    let wrap = harness.append(page, "box");
+    let btn = harness.append(wrap, "box");
+    harness.set_classes(btn, &["btn"]);
+    let icon = harness.append(btn, "box");
+    harness.set_classes(icon, &["icon"]);
+    harness.frame();
+    harness.retire_all();
+
+    // Start a paint-only hover transition on the button.
+    harness.set_state(btn, zgui_vocab::UiState::HOVER, true);
+    animation_frame(&mut harness, 0.0);
+    animation_frame(&mut harness, FRAME);
+
+    // Hide the ancestor page while the hover transition is active.
+    harness.set_classes(host, &["host", "hidden"]);
+    harness.frame();
+    harness.retire_all();
+    assert!(harness.document.node(wrap).primary_style().is_none());
+    assert!(harness.document.node(btn).primary_style().is_none());
+
+    // Simulate a late hover-leave snapshot plus an animation retirement mark on the hidden button.
+    harness.set_state(btn, zgui_vocab::UiState::HOVER, false);
+    harness
+        .engine
+        .mark_animation_restyle(&harness.document, btn);
+    harness.frame();
+    harness.retire_all();
+
+    assert!(
+        harness.document.node(wrap).primary_style().is_none(),
+        "traversal must stop at the display:none ancestor and leave hidden wrappers unstyled"
+    );
+    assert!(
+        harness.document.node(btn).primary_style().is_none(),
+        "a hidden descendant must remain unstyled after a late hover snapshot and animation mark"
+    );
+
+    // Showing the page again styles the subtree cleanly from its rules.
+    harness.set_classes(host, &["host"]);
+    harness.frame();
+    harness.retire_all();
+    assert!(harness.document.node(btn).primary_style().is_some());
+    assert!(harness.document.node(icon).primary_style().is_some());
+}
+
+#[test]
+fn a_snapshot_below_a_display_none_ancestor_stops_traversal_at_the_hidden_ancestor() {
+    const SNAPSHOT_SHEET: &str = "root { display: block }
+                                  .page { display: block }
+                                  .page.hidden { display: none }
+                                  .btn { display: block; color: rgb(10, 10, 10) }
+                                  .btn:hover { color: rgb(200, 200, 200) }";
+    let mut harness = Harness::new();
+    harness.add_author(SNAPSHOT_SHEET);
+    let page = harness.append(harness.root, "box");
+    harness.set_classes(page, &["page"]);
+    let wrap = harness.append(page, "box");
+    let btn = harness.append(wrap, "box");
+    harness.set_classes(btn, &["btn"]);
+    harness.frame();
+    harness.retire_all();
+
+    harness.set_classes(page, &["page", "hidden"]);
+    harness.frame();
+    harness.retire_all();
+
+    // Record a single dirty child chain below the clean display:none ancestor.
+    harness.set_state(btn, zgui_vocab::UiState::HOVER, true);
+    harness.frame();
+    harness.retire_all();
+
+    assert!(
+        harness.document.node(wrap).primary_style().is_none(),
+        "traversal_start must not descend past a display:none element"
+    );
+    assert!(
+        harness.document.node(btn).primary_style().is_none(),
+        "descendants below display:none must stay unstyled"
+    );
+}
