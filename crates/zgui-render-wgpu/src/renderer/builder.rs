@@ -216,6 +216,16 @@ impl Builder {
 pub(crate) fn open_device(
     instances: &adapter::Instances,
     extensions: &[&'static CStr],
+    present: impl Proof,
+) -> Result<(Rc<DeviceState>, Presentation), GpuUnavailable> {
+    open_device_with_hint(instances, extensions, None, present)
+}
+
+/// Like [`open_device`], passing an optional compositor GPU identity hint to adapter ranking.
+pub(crate) fn open_device_with_hint(
+    instances: &adapter::Instances,
+    extensions: &[&'static CStr],
+    compositor_gpu_hint: Option<crate::gpu::direct_vulkan::CompositorGpuHint>,
     mut present: impl Proof,
 ) -> Result<(Rc<DeviceState>, Presentation), GpuUnavailable> {
     let mut rejections: Vec<(String, String)> = Vec::new();
@@ -236,7 +246,8 @@ pub(crate) fn open_device(
         present.tier(instance, tier);
         // Paired with what each one can grant, asked before any device exists. The `&&`
         // short-circuits, so `granted_by` is never called where no list was asked for.
-        let mut candidates: Vec<(bool, wgpu::Adapter)> = adapter::candidates(instance, tier)
+        let mut candidates: Vec<(bool, wgpu::Adapter)> =
+            adapter::candidates_with_hint(instance, tier, compositor_gpu_hint)
             .into_iter()
             .map(|candidate| {
                 (

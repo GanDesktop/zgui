@@ -199,9 +199,11 @@ fn resolve_sysfs_gpu_with_roots(
     let driver_target = std::fs::read_link(canonical_device_dir.join("driver")).ok()?;
     let kernel_driver = driver_target.file_name()?.to_str()?.to_owned();
 
-    // Require at least one distinct-vendor peer GPU whose PCI runtime PM state is suspended or
-    // suspending; single-GPU machines and already-active dGPU topologies keep standard wgpu init.
-    let mut has_suspended_peer = false;
+    // Require at least one distinct-vendor peer GPU so single-GPU machines keep standard wgpu init,
+    // while hybrid dual-GPU topologies stay on the compositor's allowlisted integrated ICD whether
+    // the discrete peer is currently suspended or active (preventing both dGPU wakeups and
+    // cross-ICD enumeration stalls).
+    let mut has_distinct_vendor_peer = false;
     let entries = std::fs::read_dir(drm_root).ok()?;
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -224,17 +226,11 @@ fn resolve_sysfs_gpu_with_roots(
         if peer_vendor == vendor_id {
             continue;
         }
-        let Ok(status) = std::fs::read_to_string(peer_device_dir.join("power/runtime_status"))
-        else {
-            continue;
-        };
-        if matches!(status.trim(), "suspended" | "suspending") {
-            has_suspended_peer = true;
-            break;
-        }
+        has_distinct_vendor_peer = true;
+        break;
     }
 
-    if !has_suspended_peer {
+    if !has_distinct_vendor_peer {
         return None;
     }
 
@@ -1151,10 +1147,12 @@ mod tests {
             device_id: Some(0x15bf),
         };
 
-        // Active dGPU must not take fast path.
-        assert_eq!(resolve_sysfs_gpu_with_roots(hint, &dev_char, &drm), None);
+        // Both active and suspended distinct-vendor peer GPUs enable the direct single-ICD path.
+        let resolved_active = resolve_sysfs_gpu_with_roots(hint, &dev_char, &drm).unwrap();
+        assert_eq!(resolved_active.vendor_id, 0x1002);
+        assert_eq!(resolved_active.device_id, 0x15bf);
+        assert_eq!(resolved_active.kernel_driver, "amdgpu");
 
-        // Suspended dGPU enables fast path.
         std::fs::write(dgpu.join("power/runtime_status"), "suspended\n").unwrap();
         let resolved = resolve_sysfs_gpu_with_roots(hint, &dev_char, &drm).unwrap();
         assert_eq!(resolved.vendor_id, 0x1002);

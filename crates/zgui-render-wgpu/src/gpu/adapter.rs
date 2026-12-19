@@ -217,17 +217,54 @@ pub fn preferred_device_id() -> Option<u32> {
     parsed.ok()
 }
 
+/// Whether the environment explicitly asks for discrete-GPU PRIME offload.
+fn prime_offload_requested() -> bool {
+    ["DRI_PRIME", "__NV_PRIME_RENDER_OFFLOAD"]
+        .into_iter()
+        .any(|var| {
+            std::env::var(var)
+                .ok()
+                .is_some_and(|value| !value.trim().is_empty() && value.trim() != "0")
+        })
+}
+
 /// How good a candidate an adapter looks, before anything has been created from it.
 ///
-/// Lower sorts first. The order is: the device id the environment asked for, then discrete before
-/// integrated before virtual before software, then a native backend before GL. It is only a
-/// *sort*: every candidate is still tried in turn, because the capabilities an adapter reports are
-/// not always the capabilities a device created from it has.
+/// Lower sorts first. The order is: the device id the environment asked for, then integrated before
+/// discrete before virtual before software (keeping hybrid laptops on the integrated GPU unless
+/// PRIME offload is requested), then a native backend before GL. It is only a *sort*: every
+/// candidate is still tried in turn, because the capabilities an adapter reports are not always the
+/// capabilities a device created from it has.
 pub fn sort_key(info: &wgpu::AdapterInfo, preferred: Option<u32>) -> (u8, u8, u8) {
+    let (named, _, device_type, backend) = sort_key_with_hint(info, preferred, None, false);
+    (named, device_type, backend)
+}
+
+/// Adapter sort key incorporating an optional Wayland compositor GPU hint and PRIME offload flag.
+///
+/// Priority order: explicit `ZGUI_DEVICE_ID`, then compositor-matched GPU (unless PRIME offload is
+/// requested), then integrated before discrete (flipped when PRIME offload is requested), then
+/// native backend before GL.
+pub(crate) fn sort_key_with_hint(
+    info: &wgpu::AdapterInfo,
+    preferred: Option<u32>,
+    hint: Option<crate::gpu::direct_vulkan::CompositorGpuHint>,
+    prime_offload: bool,
+) -> (u8, u8, u8, u8) {
     let named = u8::from(Some(info.device) != preferred);
+    let compositor = match hint {
+        Some(hint)
+            if !prime_offload
+                && hint.vendor_id.is_some_and(|vendor| vendor == info.vendor)
+                && hint.device_id.is_some_and(|device| device == info.device) =>
+        {
+            0
+        }
+        _ => 1,
+    };
     let device_type = match info.device_type {
-        wgpu::DeviceType::DiscreteGpu => 0,
-        wgpu::DeviceType::IntegratedGpu => 1,
+        wgpu::DeviceType::IntegratedGpu => u8::from(prime_offload),
+        wgpu::DeviceType::DiscreteGpu => u8::from(!prime_offload),
         wgpu::DeviceType::VirtualGpu => 2,
         wgpu::DeviceType::Cpu => 3,
         wgpu::DeviceType::Other => 4,
@@ -237,7 +274,7 @@ pub fn sort_key(info: &wgpu::AdapterInfo, preferred: Option<u32>) -> (u8, u8, u8
         wgpu::Backend::Gl => 1,
         _ => 2,
     };
-    (named, device_type, backend)
+    (named, compositor, device_type, backend)
 }
 
 /// Returns `true` if this adapter rasterises on the processor.
@@ -265,12 +302,23 @@ pub fn describe(info: &wgpu::AdapterInfo) -> String {
 ///
 /// This is one tier's worth of enumeration, not the whole request: see [`tiers`].
 pub fn candidates(instance: &wgpu::Instance, backends: wgpu::Backends) -> Vec<wgpu::Adapter> {
+    candidates_with_hint(instance, backends, None)
+}
+
+/// Every adapter of `backends`, ranked with an optional compositor GPU identity hint.
+pub(crate) fn candidates_with_hint(
+    instance: &wgpu::Instance,
+    backends: wgpu::Backends,
+    hint: Option<crate::gpu::direct_vulkan::CompositorGpuHint>,
+) -> Vec<wgpu::Adapter> {
     if backends.intersects(wgpu::Backends::GL) {
         GL_ENUMERATIONS.fetch_add(1, Ordering::Relaxed);
     }
     let preferred = preferred_device_id();
+    let prime_offload = prime_offload_requested();
     let mut adapters = futures::executor::block_on(instance.enumerate_adapters(backends));
-    adapters.sort_by_key(|adapter| sort_key(&adapter.get_info(), preferred));
+    adapters
+        .sort_by_key(|adapter| sort_key_with_hint(&adapter.get_info(), preferred, hint, prime_offload));
     adapters
 }
 
@@ -352,8 +400,47 @@ mod tests {
     fn a_named_device_outranks_a_better_one() {
         let discrete = info(1, wgpu::DeviceType::DiscreteGpu, wgpu::Backend::Vulkan);
         let integrated = info(2, wgpu::DeviceType::IntegratedGpu, wgpu::Backend::Vulkan);
-        assert!(sort_key(&discrete, None) < sort_key(&integrated, None));
-        assert!(sort_key(&integrated, Some(2)) < sort_key(&discrete, Some(2)));
+        assert!(sort_key(&integrated, None) < sort_key(&discrete, None));
+        assert!(sort_key(&discrete, Some(1)) < sort_key(&integrated, Some(1)));
+    }
+
+    #[test]
+    fn compositor_hint_and_prime_offload_govern_hybrid_selection() {
+        let mut discrete = info(0x2487, wgpu::DeviceType::DiscreteGpu, wgpu::Backend::Vulkan);
+        discrete.vendor = 0x10de;
+        let mut integrated = info(0x164e, wgpu::DeviceType::IntegratedGpu, wgpu::Backend::Vulkan);
+        integrated.vendor = 0x1002;
+        let discrete_hint = crate::gpu::direct_vulkan::CompositorGpuHint {
+            drm_render_dev: None,
+            vendor_id: Some(0x10de),
+            device_id: Some(0x2487),
+        };
+        let integrated_hint = crate::gpu::direct_vulkan::CompositorGpuHint {
+            drm_render_dev: None,
+            vendor_id: Some(0x1002),
+            device_id: Some(0x164e),
+        };
+
+        // Without hint, integrated beats discrete for desktop power efficiency.
+        assert!(
+            super::sort_key_with_hint(&integrated, None, None, false)
+                < super::sort_key_with_hint(&discrete, None, None, false)
+        );
+        // Compositor hint wins when no explicit device or PRIME offload is requested.
+        assert!(
+            super::sort_key_with_hint(&discrete, None, Some(discrete_hint), false)
+                < super::sort_key_with_hint(&integrated, None, Some(discrete_hint), false)
+        );
+        // Explicit PRIME offload overrides both integrated default and compositor hint.
+        assert!(
+            super::sort_key_with_hint(&discrete, None, Some(integrated_hint), true)
+                < super::sort_key_with_hint(&integrated, None, Some(integrated_hint), true)
+        );
+        // Explicit ZGUI_DEVICE_ID still outranks everything.
+        assert!(
+            super::sort_key_with_hint(&integrated, Some(0x164e), Some(discrete_hint), true)
+                < super::sort_key_with_hint(&discrete, Some(0x164e), Some(discrete_hint), true)
+        );
     }
 
     #[test]

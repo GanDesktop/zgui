@@ -45,7 +45,7 @@ use crate::gpu::formats::Formats;
 use crate::gpu::surface::{ConfiguredSurface, PresentPacing, SurfaceSetup};
 use crate::pipeline::Pipelines;
 use crate::pipeline::kind::PipelineKind;
-use crate::renderer::builder::{Proof, WindowSurface, open_device};
+use crate::renderer::builder::{Proof, WindowSurface, open_device, open_device_with_hint};
 use crate::renderer::{Origin, PrePresent, WgpuRenderer};
 use crate::target::swapchain::{Offscreen, Presentation, Supplied};
 
@@ -674,7 +674,12 @@ impl SharedGraphics {
                  lost or cannot present here: the host gives a new one with SharedGraphics::adopt",
             ));
         }
-        open_device(&self.0.instances, &self.0.extensions, present)
+        open_device_with_hint(
+            &self.0.instances,
+            &self.0.extensions,
+            *self.0.compositor_gpu_hint.borrow(),
+            present,
+        )
     }
 
     /// The primary device, if there is one and it is still alive.
