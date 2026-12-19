@@ -100,17 +100,28 @@ impl Scene {
         self.travel.of(node)
     }
 
+    /// Records the coordinate systems moved by a running transform animation this frame.
+    ///
+    /// Unlike [`Scene::declare_travel`], this carries no draw-order band and does not admit
+    /// post-ordering matrix writes; it only marks the listed coordinate systems as in motion for
+    /// [`Scene::travels`] during the frame's emission pass, including the very first frame of an
+    /// animation before a travel band can be learnt.
+    pub fn set_moving_spaces(&mut self, spaces: impl IntoIterator<Item = SpatialId>) {
+        self.moving_spaces.clear();
+        self.moving_spaces.extend(spaces);
+    }
+
     /// Whether an animation moves `node` or a coordinate system above it.
     ///
-    /// A coordinate system has a region declared for as long as an animation moves it, so a
-    /// declaration on the chain from `node` to the root is what says so.
+    /// True when any coordinate system on the chain from `node` to the root has either a declared
+    /// [`Travel`] band or was marked as moving this frame by [`Scene::set_moving_spaces`].
     pub fn travels(&self, node: SpatialId) -> bool {
-        if self.travel.is_empty() {
+        if self.travel.is_empty() && self.moving_spaces.is_empty() {
             return false;
         }
         let mut next = Some(node);
         while let Some(current) = next {
-            if self.travel.of(current).is_some() {
+            if self.travel.of(current).is_some() || self.moving_spaces.contains(&current) {
                 return true;
             }
             next = self.spatial.get(current).and_then(|held| held.parent);

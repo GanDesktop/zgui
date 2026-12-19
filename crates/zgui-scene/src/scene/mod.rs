@@ -168,6 +168,12 @@ pub struct Scene {
     /// Read when a matrix is written after the ordering is done, which is the one moment the
     /// order a primitive already holds can stop being the right one. See [`mod@crate::place`].
     pub(crate) travel: Travels,
+    /// Coordinate systems whose owning box has a running transform animation this frame.
+    ///
+    /// Populated before emission so that the first frame of a keyframe animation or transition —
+    /// before any travel band has been learnt — still reports itself as moving through
+    /// [`Scene::travels`]. Cleared by [`Scene::begin_frame`].
+    pub(crate) moving_spaces: Vec<SpatialId>,
     /// Orders forced by an explicitly pushed layer, innermost last.
     layer_stack: Vec<DrawOrder>,
     /// The order the next primitive pushed is to take, set for the length of one replayed push.
@@ -333,6 +339,7 @@ impl Scene {
             kept_placements: crate::spatial::Placements::new(),
             kept_stamp: 0,
             travel: Travels::new(),
+            moving_spaces: Vec::new(),
             layer_stack: Vec::new(),
             forced_orders: Vec::new(),
             markers: Markers::default(),
@@ -387,6 +394,7 @@ impl Scene {
         self.pass_plan.clear();
         self.mark_plan.clear();
         self.unresolved.clear();
+        self.moving_spaces.clear();
         self.viewport = viewport;
         self.finished = false;
 

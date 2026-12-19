@@ -127,6 +127,27 @@ impl Animations {
             .collect()
     }
 
+    /// Every element with a running animation or transition moving its transform, by slot number.
+    ///
+    /// Covers animations created during the current frame's cascade before any animation tick has
+    /// declared a travel band on their coordinate system, and excludes finished animations whose
+    /// fill mode merely holds a transform at rest.
+    pub fn moving_transform_elements(&self) -> Vec<NodeIndex> {
+        let sets = self.set.sets.read();
+        if sets.is_empty() {
+            return Vec::new();
+        }
+        let now = self.now.0;
+        sets.iter()
+            .filter(|(_, set)| {
+                set.running_animation_and_transition_count() > 0
+                    && crate::driver::animations::sample::properties(set, now)
+                        .contains(crate::driver::animations::sample::AnimatedProperties::TRANSFORM)
+            })
+            .map(|(key, _)| node_of(key))
+            .collect()
+    }
+
     /// The table itself, for the cascade to read and write as it styles the document.
     ///
     /// The value shares its storage with this one rather than copying it, which is what lets the

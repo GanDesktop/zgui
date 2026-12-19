@@ -361,3 +361,81 @@ fn clicking_a_hover_transitioning_button_that_hides_its_ancestor_does_not_panic(
     );
     harness.shut_down();
 }
+
+const SCALE_ENTER_CSS: &str = "root { display: block; width: 400px; height: 300px }
+                               .toast { display: block; width: 240px; height: 48px;
+                                        font-size: 14px; color: rgb(20, 20, 20);
+                                        transform: translateY(0px) scale(1);
+                                        animation: toast-in 160ms ease-out both }
+                               @keyframes toast-in {
+                                   from { opacity: 0; transform: translateY(-8px) scale(0.985) }
+                                   to { opacity: 1; transform: translateY(0px) scale(1) }
+                               }
+                               .resting { display: block; width: 240px; height: 48px;
+                                          font-size: 14px; color: rgb(20, 20, 20);
+                                          transform: scale(0.96) }";
+
+#[test]
+fn a_slight_scale_enter_animation_keeps_text_on_the_atlas_from_its_first_frame() {
+    let show = RwSignal::new(false);
+    let mut harness = support::app_with_text(SCALE_ENTER_CSS, move |cx: &mut BuildCx<'_>| {
+        let view = zgui_view::Show::new(
+            move || show.get(),
+            || {
+                zgui_view::AnyView::new(
+                    zgui_elements::r#box()
+                        .class("toast")
+                        .child("Notification text"),
+                )
+            },
+        )
+        .fallback(|| zgui_view::AnyView::new(()))
+        .into_view();
+        Box::new(view.build(cx)) as Box<dyn zgui_view::Anchor>
+    });
+    harness.settle(8);
+
+    // Mount the toast: its very first painted frame starts the 0.985 -> 1.0 keyframe animation
+    // before any animation tick has learnt a travel band for its coordinate system.
+    show.set(true);
+    harness.pump();
+
+    let first_frame_vectors = harness.app().windows()[0].scene().primitives.vectors.len();
+    assert_eq!(
+        first_frame_vectors, 0,
+        "first frame of a slight upright scale enter animation must stay on the glyph atlas \
+         rather than promoting text to vector outlines"
+    );
+
+    // Every frame through settlement must also stay off the vector path.
+    for _ in 0..16 {
+        harness.advance(FRAME);
+        harness.pump();
+        assert_eq!(
+            harness.app().windows()[0].scene().primitives.vectors.len(),
+            0,
+            "mid-flight and settled frames of a slight scale animation must not emit vector text"
+        );
+    }
+    harness.shut_down();
+
+    // Control: the same slight upright scale held at rest (no animation) still draws crisp
+    // vector outlines.
+    let mut resting = support::app_with_text(SCALE_ENTER_CSS, |cx: &mut BuildCx<'_>| {
+        let view = zgui_elements::r#box()
+            .class("resting")
+            .child("Resting scaled text")
+            .into_view();
+        Box::new(view.build(cx)) as Box<dyn zgui_view::Anchor>
+    });
+    resting.settle(8);
+    assert!(
+        !resting.app().windows()[0]
+            .scene()
+            .primitives
+            .vectors
+            .is_empty(),
+        "a static upright scale at rest must still promote text to vector outlines"
+    );
+    resting.shut_down();
+}

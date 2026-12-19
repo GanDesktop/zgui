@@ -1766,6 +1766,29 @@ impl Window {
             // currently holds. It is not folded into the lowered styles, because those are shared
             // between every element that cascaded to the same result and an animated value is not.
             let document = self.document.borrow();
+            // Mark coordinate systems driven by a running transform animation before the emit walk
+            // so their very first frame (before any travel band has been learnt) still draws text
+            // under slight upright scales from the glyph atlas instead of promoting to Vello.
+            let moving_nodes = self.engine.animations().moving_transform_elements();
+            if !moving_nodes.is_empty() {
+                let mut spaces = Vec::with_capacity(moving_nodes.len());
+                for index in moving_nodes {
+                    if document.store().try_core(index).is_none() {
+                        continue;
+                    }
+                    let node = document.store().key_of(index);
+                    for &box_key in layout.boxes_of(node) {
+                        if let Some(space) = self
+                            .scene
+                            .spatial
+                            .of(zgui_scene::PropertyOwner::of(box_key))
+                        {
+                            spaces.push(space);
+                        }
+                    }
+                }
+                self.scene.set_moving_spaces(spaces);
+            }
             // The drawings are read through the same document, and placed into their boxes by a
             // cache of their own: a drawing is path notation on an element, and both the parse and
             // the fit onto the box are per-frame work a rasteriser would otherwise pay for by
