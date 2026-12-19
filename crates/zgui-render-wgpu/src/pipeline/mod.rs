@@ -195,30 +195,153 @@ impl Pipelines {
         let index = kind as usize;
         if self.built[column].1[index].is_none() {
             let source = kind.module();
-            let module = self.modules.entry(source).or_insert_with(|| {
-                gpu.device()
-                    .create_shader_module(wgpu::ShaderModuleDescriptor {
-                        label: Some(source.label()),
-                        // Already parsed and lowered, at build time. What a launch does here is
-                        // hand a driver a representation, not compile a language.
-                        source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(
-                            source.representation(),
-                        )),
-                    })
-            });
-            let pipeline = build(gpu, &self.layouts, &self.cache, kind, format, module);
+            let module = self
+                .modules
+                .entry(source)
+                .or_insert_with(|| compile_module(gpu, source));
+            let cache = self.cache.handle();
+            let pipeline = build(gpu, &self.layouts, cache, kind, format, module);
             self.built[column].1[index] = Some(pipeline);
         }
         self.built[column].1[index].as_ref()
     }
 
+    /// Ensures every supported `(kind, format)` in `requests` is built.
+    ///
+    /// On backends that allow concurrent pipeline creation (Vulkan, Metal, DX12), missing shader
+    /// modules and render pipelines are compiled in parallel across bounded worker threads so cold
+    /// startup and first-use group/filter passes do not stall serially on one core.
+    pub fn prepare_batch(&mut self, gpu: &Gpu, requests: &[(PipelineKind, wgpu::TextureFormat)]) {
+        let mut pending: Vec<(PipelineKind, wgpu::TextureFormat)> = Vec::new();
+        for &(kind, format) in requests {
+            if kind.needs_dual_source_blending() && !self.dual_source_blending {
+                continue;
+            }
+            if !kind.suits(format) || self.is_built_any(kind, format) {
+                continue;
+            }
+            if !pending.contains(&(kind, format)) {
+                pending.push((kind, format));
+            }
+        }
+        if pending.is_empty() {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let parallel = pending.len() > 1 && gpu.adapter().get_info().backend != wgpu::Backend::Gl;
+        #[cfg(target_arch = "wasm32")]
+        let parallel = false;
+
+        if !parallel {
+            for (kind, format) in pending {
+                let _ = self.get(gpu, kind, format);
+            }
+            return;
+        }
+
+        // Compile missing shader modules first, in parallel when more than one is needed.
+        let mut missing_modules: Vec<Module> = Vec::new();
+        for &(kind, _) in &pending {
+            let source = kind.module();
+            if !self.modules.contains_key(&source) && !missing_modules.contains(&source) {
+                missing_modules.push(source);
+            }
+        }
+        if missing_modules.len() == 1 {
+            let source = missing_modules[0];
+            self.modules.insert(source, compile_module(gpu, source));
+        } else if missing_modules.len() > 1 {
+            let workers = std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(missing_modules.len());
+            let chunk_len = missing_modules.len().div_ceil(workers);
+            let compiled: Vec<(Module, wgpu::ShaderModule)> = std::thread::scope(|scope| {
+                let handles: Vec<_> = missing_modules
+                    .chunks(chunk_len)
+                    .map(|chunk| {
+                        scope.spawn(move || {
+                            chunk
+                                .iter()
+                                .map(|&source| (source, compile_module(gpu, source)))
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .flat_map(|handle| {
+                        handle
+                            .join()
+                            .expect("parallel shader module compilation thread panicked")
+                    })
+                    .collect()
+            });
+            for (source, module) in compiled {
+                self.modules.insert(source, module);
+            }
+        }
+
+        // Compile all missing render pipelines in parallel sharing the read-only layouts, modules,
+        // and driver pipeline cache handle.
+        let cache = self.cache.handle();
+        let layouts = &self.layouts;
+        let modules = &self.modules;
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(pending.len());
+        let chunk_len = pending.len().div_ceil(workers);
+        let created: Vec<(PipelineKind, wgpu::TextureFormat, wgpu::RenderPipeline)> =
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = pending
+                    .chunks(chunk_len)
+                    .map(|chunk| {
+                        scope.spawn(move || {
+                            chunk
+                                .iter()
+                                .map(|&(kind, format)| {
+                                    let module = &modules[&kind.module()];
+                                    let pipeline = build(gpu, layouts, cache, kind, format, module);
+                                    (kind, format, pipeline)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .flat_map(|handle| {
+                        handle
+                            .join()
+                            .expect("parallel render pipeline compilation thread panicked")
+                    })
+                    .collect()
+            });
+
+        for (kind, format, pipeline) in created {
+            let column = match self.built.iter().position(|(held, _)| *held == format) {
+                Some(column) => column,
+                None => {
+                    self.built
+                        .push((format, Box::new(core::array::from_fn(|_| None))));
+                    self.built.len() - 1
+                }
+            };
+            self.built[column].1[kind as usize] = Some(pipeline);
+        }
+    }
+
     /// Whether the pipeline for `kind` drawing into `format` exists, without building it.
-    #[cfg(test)]
-    pub(crate) fn is_built(&self, kind: PipelineKind, format: wgpu::TextureFormat) -> bool {
+    pub(crate) fn is_built_any(&self, kind: PipelineKind, format: wgpu::TextureFormat) -> bool {
         self.built
             .iter()
             .find(|(held, _)| *held == format)
             .is_some_and(|(_, table)| table[kind as usize].is_some())
+    }
+
+    /// Whether the pipeline for `kind` drawing into `format` exists, without building it.
+    #[cfg(test)]
+    pub(crate) fn is_built(&self, kind: PipelineKind, format: wgpu::TextureFormat) -> bool {
+        self.is_built_any(kind, format)
     }
 
     /// Writes the compilation cache back when a pipeline built since the last write added data.
@@ -230,11 +353,22 @@ impl Pipelines {
 /// The pipelines of one attachment format, indexed by kind.
 type KindTable = [Option<wgpu::RenderPipeline>; PipelineKind::ALL.len()];
 
+/// Compiles one embedded WGSL/Naga shader module on `gpu`.
+fn compile_module(gpu: &Gpu, source: Module) -> wgpu::ShaderModule {
+    gpu.device()
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(source.label()),
+            // Already parsed and lowered, at build time. What a launch does here is
+            // hand a driver a representation, not compile a language.
+            source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(source.representation())),
+        })
+}
+
 /// Builds one pipeline.
 fn build(
     gpu: &Gpu,
     layouts: &Layouts,
-    cache: &PipelineCache,
+    cache: Option<&wgpu::PipelineCache>,
     kind: PipelineKind,
     format: wgpu::TextureFormat,
     module: &wgpu::ShaderModule,
@@ -309,7 +443,7 @@ fn build(
                 })],
             }),
             multiview_mask: None,
-            cache: cache.handle(),
+            cache,
         })
 }
 

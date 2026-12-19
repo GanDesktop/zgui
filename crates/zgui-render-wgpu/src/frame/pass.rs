@@ -85,6 +85,7 @@ impl<'frame> Recorder<'frame> {
         plan: &FramePlan,
         segments: &[Segment],
     ) -> Recorded {
+        self.warm_pipelines(plan, segments);
         let mut recorded = Recorded::default();
         let mut index = 0;
         while index < segments.len() {
@@ -133,6 +134,59 @@ impl<'frame> Recorder<'frame> {
             );
         }
         recorded
+    }
+
+    /// Compiles any missing built-in pipelines referenced by `segments` ahead of pass recording.
+    ///
+    /// When a frame introduces multiple unbuilt pipelines at once (for example, the first frame
+    /// that draws into an isolated group target or enables blur/mark passes), compiling them in a
+    /// single [`Pipelines::prepare_batch`] lets native backends parallelize compilation instead of
+    /// stalling serially mid-pass. Already-built frames allocate nothing.
+    fn warm_pipelines(&mut self, plan: &FramePlan, segments: &[Segment]) {
+        let mut missing: Vec<(PipelineKind, wgpu::TextureFormat)> = Vec::new();
+        for segment in segments {
+            let Segment::Pass(planned) = segment else {
+                continue;
+            };
+            let Some(format) = self.format(planned.target) else {
+                continue;
+            };
+            for draw in plan.draws_of(planned) {
+                let kind = match draw {
+                    PlannedDraw::Clear => PipelineKind::DamageClear,
+                    PlannedDraw::Batch(Batch::Quads(_)) => PipelineKind::Quad,
+                    PlannedDraw::Batch(Batch::Shadows(_)) => PipelineKind::Shadow,
+                    PlannedDraw::Batch(Batch::Decorations(_)) => PipelineKind::Decoration,
+                    PlannedDraw::Batch(Batch::MonoSprites { .. }) => PipelineKind::MonoSprite,
+                    PlannedDraw::Batch(Batch::SubpixelSprites { .. }) => {
+                        PipelineKind::SubpixelSprite
+                    }
+                    PlannedDraw::Batch(Batch::ColorSprites { .. }) => PipelineKind::ColorSprite,
+                    PlannedDraw::Blur { downsample, .. } => {
+                        if *downsample {
+                            PipelineKind::BlurDownsample
+                        } else {
+                            PipelineKind::BlurAxis
+                        }
+                    }
+                    PlannedDraw::Composite { .. } => PipelineKind::Composite,
+                    PlannedDraw::Vector { .. } => PipelineKind::VectorComposite,
+                    PlannedDraw::Marks { kind, coverage, .. } => {
+                        PipelineKind::marks(*kind, *coverage)
+                    }
+                    PlannedDraw::MarksComposite { .. } => PipelineKind::MarksComposite,
+                    PlannedDraw::External { .. } => PipelineKind::External,
+                    PlannedDraw::Effect { .. } | PlannedDraw::Batch(_) => continue,
+                };
+                if !self.pipelines.is_built_any(kind, format) && !missing.contains(&(kind, format))
+                {
+                    missing.push((kind, format));
+                }
+            }
+        }
+        if missing.len() > 1 {
+            self.pipelines.prepare_batch(self.gpu, &missing);
+        }
     }
 
     /// Runs one operation that needs the encoder itself.

@@ -73,15 +73,18 @@ impl DeviceState {
     /// the same formats builds nothing.
     pub(crate) fn prepare(&self, formats: Formats) {
         let mut built = self.pipelines.borrow_mut();
-        for kind in PipelineKind::STARTUP_SCENE {
-            let _ = built.get(&self.gpu, kind, formats.scene);
-        }
         let blit = if formats.blit_undoes_srgb() {
             PipelineKind::BlitUndoSrgb
         } else {
             PipelineKind::Blit
         };
-        let _ = built.get(&self.gpu, blit, formats.present_attachment());
+        let mut startup =
+            [(PipelineKind::Quad, formats.scene); PipelineKind::STARTUP_SCENE.len() + 1];
+        for (slot, &kind) in startup.iter_mut().zip(PipelineKind::STARTUP_SCENE.iter()) {
+            *slot = (kind, formats.scene);
+        }
+        startup[PipelineKind::STARTUP_SCENE.len()] = (blit, formats.present_attachment());
+        built.prepare_batch(&self.gpu, &startup);
         built.persist();
     }
 }
