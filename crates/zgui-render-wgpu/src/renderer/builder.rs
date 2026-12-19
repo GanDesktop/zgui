@@ -557,5 +557,15 @@ mod tests {
             pipelines.is_built(PipelineKind::Blit, formats.present_attachment()),
             "the open builds the final copy for the attachment it presents to"
         );
+        for deferred in [
+            PipelineKind::BlurDownsample,
+            PipelineKind::MarksDisc,
+            PipelineKind::VectorComposite,
+        ] {
+            assert!(
+                !pipelines.is_built(deferred, formats.scene),
+                "specialised pipeline {deferred:?} stays lazy until a frame draws it"
+            );
+        }
     }
 }

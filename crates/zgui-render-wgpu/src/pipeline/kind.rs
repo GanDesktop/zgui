@@ -86,6 +86,21 @@ impl PipelineKind {
         Self::MarksComposite,
     ];
 
+    /// Scene pipelines needed on a typical first UI frame.
+    ///
+    /// Specialised pipelines (`Blur*`, `Composite`, `External`, `VectorComposite`, and `Marks*`)
+    /// are built lazily by [`Pipelines::get`](crate::pipeline::Pipelines::get) on the first frame
+    /// that actually uses them and persisted to the driver pipeline cache afterwards.
+    pub const STARTUP_SCENE: [Self; 7] = [
+        Self::Quad,
+        Self::Shadow,
+        Self::Decoration,
+        Self::MonoSprite,
+        Self::ColorSprite,
+        Self::SubpixelSprite,
+        Self::DamageClear,
+    ];
+
     /// The format a coverage draw writes: the bin pages, one quarter of a pixel in each channel.
     pub const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 

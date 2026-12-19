@@ -64,18 +64,24 @@ impl DeviceState {
         Rc::new(Self { gpu, pipelines })
     }
 
-    /// Builds every pipeline a renderer drawing in `formats` starts with, and saves the cache.
+    /// Builds the core first-frame pipelines a renderer drawing in `formats` needs, and saves the
+    /// cache.
     ///
-    /// Pipelines that exist already are kept, so a second call for the same formats builds nothing.
+    /// Specialised pipelines (blurs, groups, external surfaces, vector composites, and marks) are
+    /// compiled lazily on first use by [`Pipelines::get`] so cold launches do not pay for shaders
+    /// the first frame never draws. Pipelines that exist already are kept, so a second call for
+    /// the same formats builds nothing.
     pub(crate) fn prepare(&self, formats: Formats) {
         let mut built = self.pipelines.borrow_mut();
-        for kind in PipelineKind::ALL {
-            let format = match kind {
-                PipelineKind::Blit | PipelineKind::BlitUndoSrgb => formats.present_attachment(),
-                _ => formats.scene,
-            };
-            let _ = built.get(&self.gpu, kind, format);
+        for kind in PipelineKind::STARTUP_SCENE {
+            let _ = built.get(&self.gpu, kind, formats.scene);
         }
+        let blit = if formats.blit_undoes_srgb() {
+            PipelineKind::BlitUndoSrgb
+        } else {
+            PipelineKind::Blit
+        };
+        let _ = built.get(&self.gpu, blit, formats.present_attachment());
         built.persist();
     }
 }
