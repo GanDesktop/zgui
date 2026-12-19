@@ -80,15 +80,3 @@ impl Dispatch<ZxdgImporterV2, GlobalData> for WaylandState {
     ) {
     }
 }
-
-impl Dispatch<XdgWmDialogV1, GlobalData> for WaylandState {
-    fn event(
-        _state: &mut Self,
-        _proxy: &XdgWmDialogV1,
-        _event: <XdgWmDialogV1 as Proxy>::Event,
-        _data: &GlobalData,
-        _conn: &Connection,
-        _qh: &QueueHandle<Self>,
-    ) {
-    }
-}

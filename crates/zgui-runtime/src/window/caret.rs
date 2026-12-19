@@ -251,7 +251,8 @@ impl Window {
         // mark so nothing is painted, but the insertion point itself has not moved — resolve it
         // from the laid-out lines so input methods keep their candidate window anchored.
         let selection = self.editors.shown_selection(node)?;
-        let located = Located::of(&layout, &self.text, node)?;
+        let text = self.text.borrow();
+        let located = Located::of(&layout, &*text, node)?;
         let caret = located.caret(selection.focus, selection.affinity)?;
         let line_origin = located.line_origin(caret.line)?;
         let offset_x = caret.origin.x.0 - line_origin.x.0;

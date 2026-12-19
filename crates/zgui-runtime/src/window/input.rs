@@ -668,6 +668,22 @@ impl Window {
     /// is in: a candidate window beside the field rather than beside the insertion point is
     /// visible, and is not wrong about which surface or which element is being typed into.
     fn caret_area(&self, node: zgui_dom::NodeKey) -> Option<zgui_platform::TextInput> {
+        if let Some(entry) = self.host.text_entry(node) {
+            let area = match entry {
+                Some(caret) => caret,
+                None => {
+                    let layout = self.layout.borrow();
+                    let first = *layout.boxes_of(node).first()?;
+                    box_in_window(&layout, first, &self.host.placements())?
+                }
+            };
+            return Some(zgui_input::ime::caret_area(
+                area.origin,
+                area.size.height,
+                zgui_geom::Scale::new(self.scale),
+                zgui_platform::TextInputPurpose::Normal,
+            ));
+        }
         let custom_ime = {
             let document = self.document.borrow();
             if !crate::editing::Editors::is_editable(&document, node)
@@ -713,22 +729,6 @@ impl Window {
         }
 
         // A secure field asks the input method for a password purpose: no prediction, no learning.
-        if let Some(entry) = self.host.text_entry(node) {
-            let area = match entry {
-                Some(caret) => caret,
-                None => {
-                    let layout = self.layout.borrow();
-                    let first = *layout.boxes_of(node).first()?;
-                    layout.layout_of(first)?.border_box()
-                }
-            };
-            return Some(zgui_input::ime::caret_area(
-                area.origin,
-                area.size.height,
-                zgui_geom::Scale::new(self.scale),
-                zgui_platform::TextInputPurpose::Normal,
-            ));
-        }
         let purpose = if self.editors.is_secure(node) {
             zgui_platform::TextInputPurpose::Password
         } else {

@@ -1302,12 +1302,13 @@ impl<D: FrameDirty> Pass<'_, '_, D> {
         if let Some(port) = self.admitted(placed.descent.clip).cut(port) {
             absorb(self.damage, port);
         }
+        let admitted = self.admitted(placed.descent.clip);
         for strip in crate::scroll_region::bar::place::overlay_strips(
             placed.padding_box,
             self.store.overlay_bars(key),
         ) {
             let strip = self.device_now(strip, placed.anchor);
-            self.damage_beyond_a_move(strip, self.admitted(placed.descent.clip));
+            self.damage_beyond_a_move(strip, admitted);
         }
         self.hit.note_space_moved();
     }
