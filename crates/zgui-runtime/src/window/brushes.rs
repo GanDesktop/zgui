@@ -329,16 +329,19 @@ pub(crate) fn apply(
         .keys()
         .map(|slot| (*slot, slots.owners_of(*slot)))
         .collect();
-    // The slots an element of this batch moves onto because its new cascade result already
-    // answers to them. Such a slot holds the colour of that result, and the element is drawn
-    // through it from its next shaping on, so the slot is never rewritten in place in this batch.
-    // Read before the loop, because the order of the updates must not decide it.
+    // The slots an element of this batch moves onto — including a newly styled element with no
+    // prior record — because its cascade result already answers to them. Such a slot holds the
+    // colour of that result, and the element is drawn through it from its next shaping on, so the
+    // slot is never rewritten in place in this batch. Read before the loop, because the order of
+    // the updates must not decide it.
     let joined: FxHashSet<PaintSlot> = updates
         .iter()
         .filter_map(|update| {
-            let held = slots.get(&(update.node, update.run))?;
             let owned = table.slot_of(address(&update.paint.key))?;
-            (owned != held.slot).then_some(owned)
+            let already_on = slots
+                .get(&(update.node, update.run))
+                .is_some_and(|held| held.slot == owned);
+            (!already_on).then_some(owned)
         })
         .collect();
 
@@ -1007,6 +1010,112 @@ mod tests {
             assert_eq!(drawn(&slots, &table, 1), TextPaint::new(grey(0.8)));
             assert_eq!(drawn(&slots, &table, 2), TextPaint::new(grey(0.1)));
         }
+    }
+
+    /// A brand-new element (with no prior slot record) arrives on a result in the same batch that
+    /// re-colours the element(s) holding that result's slot.
+    ///
+    /// Because the newly styled element has no existing record in `TextSlots`, skipping `None` when
+    /// collecting `joined` leaves the slot eligible for an in-place rewrite. If the new element is
+    /// processed before the slot's last previous holder retires the shared result — or before the
+    /// previous holder runs at all — both the old and new cascade results end up pointing at the
+    /// same slot while holding different colours.
+    #[test]
+    fn a_slot_a_new_element_joins_in_a_batch_is_not_rewritten_in_place_in_it() {
+        for joining_first in [true, false] {
+            let mut table = TextPaintTable::new();
+            let mut slots = TextSlots::default();
+            let shared = cascade_result();
+            apply(&mut slots, &mut table, &[arriving(1, &shared, grey(0.1))]);
+
+            let moved = cascade_result();
+            let joining = TextPaintUpdate {
+                restyled: false,
+                ..arriving(2, &shared, grey(0.1))
+            };
+            let recolouring = arriving(1, &moved, grey(0.8));
+            let batch = if joining_first {
+                [joining, recolouring]
+            } else {
+                [recolouring, joining]
+            };
+            apply(&mut slots, &mut table, &batch);
+
+            let shared_slot = table
+                .slot_of(super::address(&shared))
+                .expect("the new element holds the shared result");
+            let moved_slot = table
+                .slot_of(super::address(&moved))
+                .expect("the re-coloured element holds the moved result");
+            assert_ne!(shared_slot, moved_slot);
+            assert_eq!(
+                table.get(shared_slot),
+                Some(&TextPaint::new(grey(0.1))),
+                "the shared result answers to a slot of another colour (joining first: \
+                 {joining_first})"
+            );
+            assert_eq!(
+                table.get(moved_slot),
+                Some(&TextPaint::new(grey(0.8))),
+                "the moved result answers to a slot of another colour (joining first: \
+                 {joining_first})"
+            );
+            assert_eq!(drawn(&slots, &table, 1), TextPaint::new(grey(0.8)));
+            assert_eq!(drawn(&slots, &table, 2), TextPaint::new(grey(0.1)));
+        }
+    }
+
+    /// Breadth-first / parallel style traversal interleaves parent and child updates across an
+    /// existing element losing a style and a newly mounted sibling adopting that same shared
+    /// cascade result (for example, an active breadcrumb chip becoming muted while the newly
+    /// appended current chip mounts in the same restyle).
+    #[test]
+    fn interleaved_new_elements_joining_a_shared_slot_keep_both_results_consistent() {
+        let mut table = TextPaintTable::new();
+        let mut slots = TextSlots::default();
+        let active = cascade_result();
+        apply(
+            &mut slots,
+            &mut table,
+            &[
+                arriving(1, &active, grey(0.9)),
+                arriving(2, &active, grey(0.9)),
+            ],
+        );
+
+        let muted = cascade_result();
+        let new_chip = |n| TextPaintUpdate {
+            restyled: false,
+            ..arriving(n, &active, grey(0.9))
+        };
+        let applied = apply(
+            &mut slots,
+            &mut table,
+            &[
+                arriving(1, &muted, grey(0.5)),
+                new_chip(3),
+                arriving(2, &muted, grey(0.5)),
+                new_chip(4),
+            ],
+        );
+
+        let active_slot = table
+            .slot_of(super::address(&active))
+            .expect("new elements still hold the active result");
+        let muted_slot = table
+            .slot_of(super::address(&muted))
+            .expect("re-coloured elements hold the muted result");
+        assert_ne!(active_slot, muted_slot);
+        assert_eq!(table.get(active_slot), Some(&TextPaint::new(grey(0.9))));
+        assert_eq!(table.get(muted_slot), Some(&TextPaint::new(grey(0.5))));
+        assert_eq!(drawn(&slots, &table, 1), TextPaint::new(grey(0.5)));
+        assert_eq!(drawn(&slots, &table, 2), TextPaint::new(grey(0.5)));
+        assert_eq!(drawn(&slots, &table, 3), TextPaint::new(grey(0.9)));
+        assert_eq!(drawn(&slots, &table, 4), TextPaint::new(grey(0.9)));
+        let mut split_nodes: Vec<u32> =
+            applied.split.iter().map(|(node, _)| node.index()).collect();
+        split_nodes.sort_unstable();
+        assert_eq!(split_nodes, vec![1, 2]);
     }
 
     /// The path the divergence guard must not cost anything: a theme flip, where every element
