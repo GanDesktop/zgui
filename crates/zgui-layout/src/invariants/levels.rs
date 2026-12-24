@@ -2,6 +2,7 @@
 
 use zgui_dom::side::BoxKey;
 
+use crate::fragment::FragmentKind;
 use crate::fragment::hit::HitIndex;
 use crate::tree::store::LayoutStore;
 
@@ -258,6 +259,34 @@ fn check_fragments(store: &LayoutStore, hit: &HitIndex, key: BoxKey, out: &mut V
                 frag.index()
             )));
         }
+        if let FragmentKind::Line { paragraph, line } = fragment.kind {
+            if store.paragraph_key(paragraph).is_none() {
+                out.push(Violation::new(format!(
+                    "fragment {} names reclaimed paragraph {}",
+                    frag.index(),
+                    paragraph.index()
+                )));
+            }
+            match store.inline_resolution(key) {
+                Some(resolution)
+                    if resolution.paragraph == paragraph
+                        && usize::from(line) < resolution.lines.len() => {}
+                Some(resolution) => out.push(Violation::new(format!(
+                    "fragment {} names paragraph {} line {} while box {} holds paragraph {} ({} lines)",
+                    frag.index(),
+                    paragraph.index(),
+                    line,
+                    key.index(),
+                    resolution.paragraph.index(),
+                    resolution.lines.len()
+                ))),
+                None => out.push(Violation::new(format!(
+                    "fragment {} names line {line} on box {} with no inline resolution",
+                    frag.index(),
+                    key.index()
+                ))),
+            }
+        }
         if let Some(entry) = hit.entry(frag)
             && entry.frag != frag
         {
@@ -282,6 +311,7 @@ mod tests {
     use zgui_arena::DocumentId;
     use zgui_css::StyleDraft;
 
+    use crate::fragment::FragmentKind;
     use crate::fragment::hit::HitIndex;
     use crate::node::box_node::BoxNode;
     use crate::node::kind::{BoxKind, FormattingContext};
@@ -326,6 +356,43 @@ mod tests {
             violations
                 .iter()
                 .any(|violation| violation.what.contains("never laid out")),
+            "{violations:?}"
+        );
+    }
+
+    #[test]
+    fn a_line_fragment_naming_a_stale_paragraph_is_reported() {
+        let mut store = LayoutStore::new(DocumentId::FIRST);
+        let root = store.insert(BoxNode::new(
+            StyleDraft::initial().build(),
+            BoxKind::TextRun,
+            FormattingContext::Inline,
+        ));
+        store.set_root(root);
+
+        let old_key = zgui_text::ParagraphKey(1);
+        let old_paragraph = store.intern_paragraph(old_key);
+        store.retain_paragraph(old_paragraph);
+        store.insert_fragment(root, |fragment| {
+            fragment.kind = FragmentKind::Line {
+                paragraph: old_paragraph,
+                line: 0,
+            };
+        });
+        store.release_paragraph(old_paragraph);
+        assert_eq!(store.reclaim_paragraphs(), 1);
+
+        let violations = check(&store, &HitIndex::new());
+        assert!(
+            violations
+                .iter()
+                .any(|violation| violation.what.contains("reclaimed paragraph")),
+            "{violations:?}"
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|violation| violation.what.contains("no inline resolution")),
             "{violations:?}"
         );
     }

@@ -79,6 +79,7 @@ impl<D: FrameDirty> Pass<'_, '_, D> {
         if !(owed.own | owed.subtree)
             .difference(Dirty::REPAINT)
             .is_empty()
+            || !self.lines_current(key)
             || self
                 .store
                 .state(key)

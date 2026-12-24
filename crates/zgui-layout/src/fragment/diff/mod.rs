@@ -1387,7 +1387,10 @@ impl<D: FrameDirty> Pass<'_, '_, D> {
         generator: Option<zgui_dom::NodeKey>,
     ) -> Option<(rigid::Move, cephal::Layout)> {
         let owed = self.owed_by(child, generator);
-        if owed.own.intersects(ENTERS) || owed.subtree.intersects(ENTERS) {
+        if owed.own.intersects(ENTERS)
+            || owed.subtree.intersects(ENTERS)
+            || !self.lines_current(child)
+        {
             return None;
         }
         if placed.descent.matrix.is_some() || !self.can_translate(child) {
@@ -1454,10 +1457,41 @@ impl<D: FrameDirty> Pass<'_, '_, D> {
         !owed.own.intersects(ENTERS)
             && !owed.subtree.intersects(ENTERS)
             && !self.store.fragments_of_box(child).is_empty()
+            && self.lines_current(child)
             && self
                 .store
                 .state(child)
                 .is_some_and(|state| state.unrounded == state.composed)
+    }
+
+    /// Whether `child`'s standing line fragments match its current inline resolution.
+    ///
+    /// `kinds_of` emits line fragments contiguously after slot 0 with one `ParagraphId`, so
+    /// checking the first line, the last line, and the slot after them runs in constant time.
+    pub(super) fn lines_current(&self, child: BoxKey) -> bool {
+        let frags = self.store.fragments_of_box(child);
+        let kind_at = |slot| {
+            frags
+                .get(slot)
+                .and_then(|&frag| self.store.fragment(frag))
+                .map(|fragment| fragment.kind)
+        };
+        match self.store.inline_resolution(child) {
+            Some(resolution) if !resolution.lines.is_empty() => {
+                let len = resolution.lines.len();
+                let last_line = u16::try_from(len - 1).unwrap_or(u16::MAX);
+                matches!(
+                    kind_at(1),
+                    Some(FragmentKind::Line { paragraph, line: 0 })
+                        if paragraph == resolution.paragraph
+                ) && matches!(
+                    kind_at(len),
+                    Some(FragmentKind::Line { paragraph, line })
+                        if paragraph == resolution.paragraph && line == last_line
+                ) && !matches!(kind_at(len + 1), Some(FragmentKind::Line { .. }))
+            }
+            _ => !matches!(kind_at(1), Some(FragmentKind::Line { .. })),
+        }
     }
 
     /// What one box owes, read under the element it came from or the one it was generated for.
@@ -1465,9 +1499,19 @@ impl<D: FrameDirty> Pass<'_, '_, D> {
     /// [`Owed::of`] states the rule and why an anonymous box gets its generator's marks rather than
     /// everything; this supplies the two names it needs. `generator` is the element the box above
     /// this one was read under, which the walk carries down.
+    ///
+    /// A blockified `TextRun` keeps its DOM text node as `source`, while style cascades mark
+    /// `generator` for reshaping. Inheriting `Dirty::RESHAPE` from `generator` ensures a font or
+    /// variation change rewrites its line fragments even when the run box keeps the same size.
     fn owed_by(&self, key: BoxKey, generator: Option<zgui_dom::NodeKey>) -> Owed {
-        let source = self.store.get(key).and_then(|node| node.source);
-        Owed::of(self.dirty, source, generator)
+        let Some(node) = self.store.get(key) else {
+            return Owed::of(self.dirty, None, generator);
+        };
+        let mut owed = Owed::of(self.dirty, node.source, generator);
+        if node.kind == crate::node::kind::BoxKind::TextRun && generator.is_some() {
+            owed.own |= self.dirty.own(generator) & Dirty::RESHAPE;
+        }
+        owed
     }
 
     /// Whether `child`'s own piece is drawn under `clip`, the chain its parent now hands down.

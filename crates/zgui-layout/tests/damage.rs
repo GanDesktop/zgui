@@ -660,3 +660,157 @@ fn a_resized_box_damages_its_old_ink_where_the_last_publish_drew_it() {
         frame.damage.rects()
     );
 }
+
+/// Finds the first box in `store` with `kind`.
+fn first_box_of_kind(store: &LayoutStore, kind: zgui_layout::node::kind::BoxKind) -> BoxKey {
+    let mut stack = vec![store.root().expect("a root")];
+    while let Some(key) = stack.pop() {
+        let node = store.node(key);
+        if node.kind == kind {
+            return key;
+        }
+        stack.extend(node.children.iter().rev().copied());
+    }
+    panic!("no box of kind {kind:?}");
+}
+
+#[test]
+fn a_blockified_text_run_updates_its_line_fragment_when_its_flex_parent_reshapes() {
+    // A direct text child of a flex element is blockified as a `BoxKind::TextRun` whose `source`
+    // is the DOM text node. When a stylesheet restyle changes `font-family` on the flex element,
+    // Stylo marks the element rather than the text node. Keeping the box's size constant exercises
+    // the skip and layout-shift paths: both must still rewrite the `Line` fragment before
+    // `reclaim_paragraphs` retires the old handle.
+    let mut fixture = Fixture::new(
+        Element::new("root").children(vec![Element::new("icon").text("A")]),
+        "root { display: flex; width: 200px }
+         icon { display: inline-flex; width: 24px; height: 24px; align-items: center;
+                justify-content: center; font-family: \"Alpha\"; font-size: 16px }
+         icon.alt { font-family: \"Beta\" }",
+    );
+    let mut store = fixture.box_tree();
+    let _ = zgui_layout::boxtree::retire(&mut fixture.document, fixture.root);
+    let mut content = measurer();
+    let mut frame = lay_out(&mut store, &mut content, 200.0, 200.0);
+
+    let root = store.root().expect("a root");
+    let mut initial_marks =
+        zgui_layout::fragment::diff::DocumentMarks::for_document(&mut fixture.document);
+    fragments(&mut frame, &mut store, root, &mut initial_marks);
+
+    let run_box = first_box_of_kind(&store, zgui_layout::node::kind::BoxKind::TextRun);
+    let icon_box = store.node(run_box).parent.expect("flex parent");
+    let old_paragraph = store
+        .inline_resolution(run_box)
+        .expect("initial inline resolution")
+        .paragraph;
+
+    let icon_node = store.node(icon_box).source.expect("icon element");
+    let icon_index = fixture
+        .document
+        .store()
+        .index_of(icon_node)
+        .expect("live icon element");
+    fixture.edit_and_sync_boxes(&mut store, |edit| {
+        edit.add_class(icon_index, zgui_interned::ClassName::new("alt"));
+    });
+    assert!(store.contains(run_box), "font restyle must patch in place");
+    support::lay_out_only(&mut store, &mut content, 200.0, 200.0);
+
+    let new_paragraph = store
+        .inline_resolution(run_box)
+        .expect("reshaped inline resolution")
+        .paragraph;
+    assert_ne!(old_paragraph, new_paragraph);
+
+    frame.damage = DamageSet::new();
+    let mut marks = zgui_layout::fragment::diff::DocumentMarks::for_document(&mut fixture.document);
+    fragments(&mut frame, &mut store, root, &mut marks);
+    let reclaimed = store.reclaim_paragraphs();
+    assert!(reclaimed >= 1, "expected old paragraph to be reclaimed");
+
+    let line_fragment = store
+        .fragments_of_box(run_box)
+        .iter()
+        .find_map(|&frag| match store.fragment(frag)?.kind {
+            zgui_layout::fragment::FragmentKind::Line { paragraph, .. } => Some((frag, paragraph)),
+            _ => None,
+        })
+        .expect("run box keeps a line fragment");
+    assert_eq!(line_fragment.1, new_paragraph);
+    assert!(store.paragraph_key(line_fragment.1).is_some());
+
+    let line_ink = store
+        .fragment(line_fragment.0)
+        .expect("live line fragment")
+        .device_ink(&zgui_scene::Placements::of(&frame.spatial));
+    assert!(
+        covers(&frame.damage, line_ink),
+        "reshaped text run ink was not damaged: {line_ink:?} in {:?}",
+        frame.damage.rects()
+    );
+    assert!(zgui_layout::invariants::check(&store, &frame.hit).is_empty());
+}
+
+#[test]
+fn a_box_whose_inline_resolution_replaced_its_paragraph_is_never_skipped() {
+    // Even if dirty marks omit `Dirty::RESHAPE` on the text run's immediate generator, a standing
+    // `Line` fragment that disagrees with `store.inline_resolution(child)` must force a rewrite.
+    let mut fixture = Fixture::new(
+        Element::new("root").children(vec![Element::new("icon").text("A")]),
+        "root { display: flex; width: 200px }
+         icon { display: inline-flex; width: 24px; height: 24px; align-items: center;
+                justify-content: center; font-family: \"Alpha\"; font-size: 16px }
+         icon.alt { font-family: \"Beta\" }",
+    );
+    let mut store = fixture.box_tree();
+    let _ = zgui_layout::boxtree::retire(&mut fixture.document, fixture.root);
+    let mut content = measurer();
+    let mut frame = lay_out(&mut store, &mut content, 200.0, 200.0);
+
+    let root = store.root().expect("a root");
+    let mut initial_marks =
+        zgui_layout::fragment::diff::DocumentMarks::for_document(&mut fixture.document);
+    fragments(&mut frame, &mut store, root, &mut initial_marks);
+
+    let run_box = first_box_of_kind(&store, zgui_layout::node::kind::BoxKind::TextRun);
+    let icon_box = store.node(run_box).parent.expect("flex parent");
+    let icon_node = store.node(icon_box).source.expect("icon element");
+    let icon_index = fixture
+        .document
+        .store()
+        .index_of(icon_node)
+        .expect("live icon element");
+
+    fixture.edit_and_sync_boxes(&mut store, |edit| {
+        edit.add_class(icon_index, zgui_interned::ClassName::new("alt"));
+    });
+    assert!(store.contains(run_box), "font restyle must patch in place");
+    support::lay_out_only(&mut store, &mut content, 200.0, 200.0);
+
+    let new_paragraph = store
+        .inline_resolution(run_box)
+        .expect("reshaped inline resolution")
+        .paragraph;
+
+    frame.damage = DamageSet::new();
+    let mut dirty = OnlyThis {
+        node: store.node(root).source,
+        bits: Dirty::REFRAGMENT,
+        marked: Vec::new(),
+    };
+    fragments(&mut frame, &mut store, root, &mut dirty);
+    let _ = store.reclaim_paragraphs();
+
+    let updated = store
+        .fragments_of_box(run_box)
+        .iter()
+        .find_map(|&frag| match store.fragment(frag)?.kind {
+            zgui_layout::fragment::FragmentKind::Line { paragraph, .. } => Some(paragraph),
+            _ => None,
+        })
+        .expect("line fragment present");
+    assert_eq!(updated, new_paragraph);
+    assert!(store.paragraph_key(updated).is_some());
+    assert!(zgui_layout::invariants::check(&store, &frame.hit).is_empty());
+}

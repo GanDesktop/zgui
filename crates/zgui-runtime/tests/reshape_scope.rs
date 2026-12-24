@@ -356,3 +356,58 @@ fn a_theme_change_rewrites_every_brush_and_reshapes_nothing() {
         "the theme changed and some of the window's text is still drawn in the old colour"
     );
 }
+
+#[test]
+fn a_reshaped_flex_text_run_keeps_live_paragraph_across_reclamation() {
+    let _turn = zgui_profile::counter::exclusive();
+    const FLEX_CSS: &str = ":root { display: block; width: 400px; height: 300px }
+                            .page { display: flex; flex-direction: column; color: rgb(20, 20, 20) }
+                            .icon { display: inline-flex; width: 24px; height: 24px;
+                                    align-items: center; justify-content: center;
+                                    font-family: \"Alpha\"; font-size: 16px }
+                            .icon[data-alt=\"1\"] { font-family: \"Beta\" }
+                            .extra { display: block }";
+    let alt = RwSignal::new(false);
+    let extra = RwSignal::new(false);
+    let mut harness = support::app_with_text(FLEX_CSS, move |cx: &mut BuildCx<'_>| {
+        let view = zgui_elements::column()
+            .class("page")
+            .child(
+                zgui_elements::r#box()
+                    .class("icon")
+                    .attribute(AttrName::new("data-alt"), move || {
+                        alt.get().then(|| "1".to_owned())
+                    })
+                    .child("A"),
+            )
+            .child(
+                zgui_elements::text()
+                    .class("extra")
+                    .child(move || if extra.get() { "ZZ" } else { "" }),
+            )
+            .into_view();
+        Box::new(view.build(cx)) as Box<dyn zgui_view::Anchor>
+    });
+    harness.settle(16);
+    assert_eq!(every_grey(&mut harness).len(), 1);
+
+    // Frame 2: changing font-family on the inline-flex element reshapes its blockified text run
+    // while keeping the box size fixed. Reclaiming unused paragraphs must leave the icon live.
+    alt.set(true);
+    harness.settle(16);
+    assert_eq!(
+        every_grey(&mut harness).len(),
+        1,
+        "reshaped inline-flex text run must stay painted after paragraph reclamation"
+    );
+
+    // Frame 3: shaping a new sibling paragraph reuses any reclaimed paragraph slot. The icon box
+    // must still draw its own single glyph rather than reading the sibling's paragraph.
+    extra.set(true);
+    harness.settle(16);
+    assert_eq!(
+        every_grey(&mut harness).len(),
+        3,
+        "icon run and sibling text must paint 1 + 2 glyphs without stale paragraph aliasing"
+    );
+}
